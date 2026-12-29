@@ -1,4 +1,4 @@
-**BloodShell (`bs`)**
+**BloodShell**
 
 - [[Home]]
 - [[Installation]]

@@ -83,7 +83,7 @@ def write_markdown(groups):
     lines = [
         "# Changelog",
         "",
-        "Notable changes to BloodShell (`bs`).",
+        "Notable changes to BloodShell.",
         "",
     ]
     for g in groups:
@@ -133,7 +133,7 @@ def write_html(groups):
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BloodShell Changelog</title>
-  <meta name="description" content="Release history and commit changelog for BloodShell (bs)." />
+  <meta name="description" content="Release history and commit changelog for BloodShell." />
   <link rel="icon" href="logo.jpeg" type="image/jpeg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -338,10 +338,10 @@ def write_html(groups):
   <main>
     <div class="crumb">RELEASES / CHANGELOG</div>
     <h1>Changelog</h1>
-    <p class="lead">Notable changes to BloodShell (<code>bs</code>).</p>
+    <p class="lead">Notable changes to BloodShell.</p>
 {chr(10).join(sections)}
     <footer>
-      <span>BloodShell (<code>bs</code>)</span>
+      <span>BloodShell</span>
       <a href="https://github.com/0x7C2f/bloodshell/blob/main/CHANGELOG.md" target="_blank" rel="noopener">View CHANGELOG.md</a>
     </footer>
   </main>

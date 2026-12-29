@@ -1,6 +1,6 @@
 # Changelog
 
-Notable changes to BloodShell (`bs`).
+Notable changes to BloodShell.
 
 ## Unreleased (2026-12-29)
 

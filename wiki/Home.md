@@ -1,4 +1,4 @@
-# BloodShell (`bs`)
+# BloodShell
 
 **BloodShell** is a minimal native GPU terminal emulator for Wayland / Linux written in [Blood](https://blood-lang.org) (`v0.0.26`), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages with `wgpu-native` v29.
 

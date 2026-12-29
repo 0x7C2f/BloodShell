@@ -1,6 +1,6 @@
 ![BloodShell banner](docs/banner.jpeg)
 
-# BloodShell (`bs`)
+# BloodShell
 
 [![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge)
 
