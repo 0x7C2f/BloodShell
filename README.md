@@ -107,6 +107,7 @@ height=600
 ├── install.sh                          # One-step Linux installer
 ├── docs/
 │   ├── banner.jpeg                     # Project banner
+│   ├── logo.ascii                      # Startup ASCII logo
 │   └── logo.jpeg                       # Project logo
 └── packaging/aur/bloodshell-git/
     ├── PKGBUILD                        # Arch Linux AUR build script
