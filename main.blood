@@ -1,0 +1,463 @@
+namespace bloodshell
+
+priv struct BsConfig {
+    shell: str
+    font: str
+    dark: bool
+    width: f32
+    height: f32
+    title: str
+    cwd: str
+    config_path: str
+    exec_prog: str
+    exec_args: Vec<str>
+    show_help: bool
+    show_version: bool
+}
+
+priv fn default_config(shell: str, home_dir: str) -> BsConfig {
+    BsConfig {
+        shell: shell.clone(),
+        font: "FiraCode Nerd Font Mono",
+        dark: true,
+        width: 960.0,
+        height: 600.0,
+        title: "BloodShell",
+        cwd: home_dir.clone(),
+        config_path: "",
+        exec_prog: "",
+        exec_args: [],
+        show_help: false,
+        show_version: false,
+    }
+}
+
+priv fn parse_size(spec: str) -> Option<(f32, f32)> {
+    let sep = spec.find("x") catch { NotFound => return .None }
+    let w = std.num.parse_f64(spec[0u64..sep].trim()) catch { Malformed { .. } => return .None }
+    let h = std.num.parse_f64(spec[(sep + 1u64)..spec.len()].trim()) catch { Malformed { .. } => return .None }
+    if w >= 200.0 && h >= 120.0 {
+        return .Some((w.to_f32(), h.to_f32()))
+    }
+    .None
+}
+
+priv fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
+    let cfg = base
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            cfg.show_help = true
+            i += 1u64
+        } else if a == "-V" || a == "--version" {
+            cfg.show_version = true
+            i += 1u64
+        } else if (a == "-e" || a == "--command") && i + 1u64 < args.len() {
+            cfg.exec_prog = args[i + 1u64].clone()
+            cfg.exec_args.clear()
+            for j in (i + 2u64)..args.len() {
+                cfg.exec_args.push(args[j].clone())
+            }
+            break
+        } else if a == "-c" && i + 1u64 < args.len() {
+            cfg.exec_prog = cfg.shell.clone()
+            cfg.exec_args = ["-c", args[i + 1u64].clone()]
+            i += 2u64
+        } else if a == "--title" && i + 1u64 < args.len() {
+            cfg.title = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--cwd" && i + 1u64 < args.len() {
+            cfg.cwd = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--config" && i + 1u64 < args.len() {
+            cfg.config_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--font" && i + 1u64 < args.len() {
+            cfg.font = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--theme" && i + 1u64 < args.len() {
+            let t = args[i + 1u64]
+            if t == "light" {
+                cfg.dark = false
+            } else if t == "dark" {
+                cfg.dark = true
+            }
+            i += 2u64
+        } else if a == "--size" && i + 1u64 < args.len() {
+            if parse_size(args[i + 1u64]) is .Some((w, h)) {
+                cfg.width = w
+                cfg.height = h
+            }
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    cfg
+}
+
+priv fn help_text() -> str {
+    """
+    bs (BloodShell 0.1.0) — native GPU terminal emulator
+
+    Usage:
+      bs [options]
+      bs -e <program> [args...]
+      bs -c <shell-command>
+
+    Options:
+      -e, --command <prog> [args...]  Run program instead of shell
+      -c <command>                    Run command via shell -c
+      --cwd <dir>                     Initial working directory
+      --title <title>                 Initial window title
+      --config <path>                 Config file (default: ~/.bsrc or ~/.bs/config)
+      --font <name>                   Primary monospace font family
+      --theme <dark|light>            Color theme
+      --size <WxH>                    Initial window size (e.g. 1280x720)
+      -V, --version                   Print version and exit
+      -h, --help                      Print this help and exit
+    """
+}
+
+priv fn parse_config_text(text: str, move base: BsConfig) -> BsConfig {
+    let cfg = base
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let eq = line.find("=") catch { NotFound => continue }
+        let key = line[0u64..eq].trim()
+        let val = line[(eq + 1u64)..line.len()].trim()
+        if val.is_empty() {
+            continue
+        }
+        match key {
+            "shell" => { cfg.shell = val }
+            "font" => { cfg.font = val }
+            "theme" => {
+                if val == "light" {
+                    cfg.dark = false
+                } else if val == "dark" {
+                    cfg.dark = true
+                }
+            }
+            "width" => {
+                let w = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
+                if w >= 200.0 {
+                    cfg.width = w.to_f32()
+                }
+            }
+            "height" => {
+                let h = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
+                if h >= 120.0 {
+                    cfg.height = h.to_f32()
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+priv fn load_config(home_dir: str, fallback_shell: str, explicit_path: str) -> BsConfig needs { std.sys.Fs } {
+    let base = default_config(fallback_shell, home_dir)
+    let rc_path = std.path.join(home_dir, ".bsrc")
+    let dir_cfg_path = std.path.join(std.path.join(home_dir, ".bs"), "config")
+    let path = if !explicit_path.is_empty() {
+        explicit_path.clone()
+    } else if std.sys.Fs.exists(rc_path) catch { std.sys.IoError { .. } => false } {
+        rc_path
+    } else if std.sys.Fs.exists(dir_cfg_path) catch { std.sys.IoError { .. } => false } {
+        dir_cfg_path
+    } else {
+        return base
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return base
+        std.Malformed { .. } => return base
+    }
+    parse_config_text(text, move base)
+}
+
+priv fn pick_shell() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SHELL") is .Some(s) && s.len() > 0u64 {
+        return s
+    }
+    "/bin/sh"
+}
+
+priv fn pick_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(h) && h.len() > 0u64 {
+        return h
+    }
+    "/"
+}
+
+priv fn initial_grid(w: f32, h: f32, metrics: ui.terminal.CellMetrics) -> vt.GridSize {
+    let g = metrics.grid_for(w, h)
+    let rows: u64 = if g.rows < 2u64 { 24u64 } else { g.rows }
+    let cols: u64 = if g.cols < 2u64 { 80u64 } else { g.cols }
+    vt.GridSize { rows, cols }
+}
+
+priv fn drain_actions(
+    mut actions: Vec<ui.terminal.PaneAction>,
+    mut session: ui.terminal.LocalSession,
+    mut pane: ui.terminal.PaneState,
+    mut win: ui.Window,
+    now_ns: u64,
+) needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio } {
+    for i in 0u64..actions.len() {
+        let act = actions.get_cloned(i)
+        if act is .Some(a) {
+            match a {
+                .SendBytes(b) => {
+                    let _ = session.send(b.view_of()) catch { std.sys.IoError { .. } => 0u64 }
+                }
+                .ResizePty { size, pixels } => {
+                    session.resize(size, pixels) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodshell: pty resize failed") }
+                }
+                .CopyText(text) => {
+                    let _ = win.clipboard_write(text)
+                }
+                .RequestPaste => {
+                    if win.clipboard_read() is .Some(text) {
+                        let nested: Vec<ui.terminal.PaneAction> = []
+                        pane.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut nested)
+                        if nested.len() > 0u64 {
+                            drain_actions(mut nested, mut session, mut pane, mut win, now_ns)
+                        }
+                    }
+                }
+                .TitleChanged(title) => {
+                    if title.len() > 0u64 {
+                        let _ = win.set_title(title)
+                    } else {
+                        let _ = win.set_title("BloodShell")
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    actions.clear()
+}
+
+priv fn draw_pane(pane: ui.terminal.PaneState, mut v: ui.View<()>) {
+    ui.terminal.view_pane(pane, mut v)
+}
+
+priv fn read_ime_text(win: ui.Window, is_commit: bool) -> str needs { ui.WindowHost, std.sys.Stdio } {
+    let raw = Vec.filled(4096u64, 0u8)
+    let n = if is_commit {
+        win.ime_commit(mut raw.items.slice_mut(0u64, raw.len()))
+    } else {
+        win.ime_preedit(mut raw.items.slice_mut(0u64, raw.len()))
+    }
+    if n == 0u64 {
+        return ""
+    }
+    let take = if n > raw.len() { raw.len() } else { n }
+    std.text.from_utf8_slice(raw.view_of()[0u64..take]) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloodshell: invalid UTF-8 from IME")
+            ""
+        }
+    }
+}
+
+priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc } {
+    let home_dir = pick_home()
+    let fallback_shell = pick_shell()
+    let raw_args = std.os.args()
+    let pre = parse_args(raw_args.view_of(), move default_config(fallback_shell, home_dir))
+    if pre.show_help {
+        let _ = std.sys.Stdio.write_out(help_text()) catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+    if pre.show_version {
+        let _ = std.sys.Stdio.write_out("bs 0.1.0\n") catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+    let file_cfg = load_config(home_dir, fallback_shell, pre.config_path)
+    let cfg = parse_args(raw_args.view_of(), move file_cfg)
+    let program = if !cfg.exec_prog.is_empty() { cfg.exec_prog } else { cfg.shell }
+    let win_w: f32 = cfg.width
+    let win_h: f32 = cfg.height
+    let metrics = ui.terminal.CellMetrics.default_mono()
+    let grid = initial_grid(win_w, win_h, metrics)
+    let ui_theme = if cfg.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let term_theme = if cfg.dark { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light }
+
+    let win = ui.Window.open(
+        win_w,
+        win_h,
+        cfg.title,
+        ui_theme,
+        ui.SurfaceMode.Standard {},
+    )
+    let _ = win.font(ui.FACE_MONO, cfg.font, 0u8)
+        || win.font(ui.FACE_MONO, "FiraCode Nerd Font Mono", 0u8)
+        || win.font(ui.FACE_MONO, "Hack Nerd Font Mono", 0u8)
+        || win.font(ui.FACE_MONO, "DejaVu Sans Mono", 0u8)
+    let scene: ui.Scene<()> = ui.Scene.new(win_w, win_h)
+    let session = ui.terminal.LocalSession.spawn(
+        program,
+        cfg.exec_args.view_of(),
+        cfg.cwd,
+        grid,
+    ) catch {
+        err => {
+            std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+            win.close()
+            return 1u8
+        }
+    }
+
+    let pane = ui.terminal.PaneState.with_platform(
+        grid.rows,
+        grid.cols,
+        term_theme,
+        ui.terminal.HostPlatform.current(),
+    )
+    let tracker = ui.terminal.InputTracker.new()
+    let ev_buf = Vec.filled(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
+    let pty_buf = std.bytes.Bytes.with_capacity(65536u64)
+    let actions: Vec<ui.terminal.PaneAction> = []
+    let cur_w: f32 = win_w
+    let cur_h: f32 = win_h
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    let cur_grid = grid
+    let running: bool = true
+    let dirty: bool = true
+
+    while running && win.is_open() && !session.is_eof() {
+        let now_ns = std.sys.Clock.now()
+        let count = win.poll(16u64, mut ev_buf.items.slice_mut(0u64, ev_buf.len()))
+        for i in 0u64..count {
+            let ev = ev_buf[i]
+            if ev.kind == ui.engine.EV_QUIT {
+                running = false
+                break
+            }
+            if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+                px = ev.a.to_f32() / 16.0
+                py = ev.b.to_f32() / 16.0
+            }
+            if ev.kind == ui.engine.EV_RESIZE {
+                cur_w = ev.a.to_f32() / 16.0
+                cur_h = ev.b.to_f32() / 16.0
+                if cur_w > 0.0 && cur_h > 0.0 {
+                    cur_grid = initial_grid(cur_w, cur_h, metrics)
+                    scene = ui.Scene.new(cur_w, cur_h)
+                    dirty = true
+                }
+            }
+            let ime_text = if ev.kind == ui.engine.EV_COMMIT {
+                read_ime_text(win, true)
+            } else if ev.kind == ui.engine.EV_PREEDIT {
+                read_ime_text(win, false)
+            } else {
+                ""
+            }
+            let ctx = ui.terminal.InputContext {}
+            if ui.terminal.translate_host_event(ev, metrics, cur_grid, px, py, ctx, ime_text, mut tracker) is .Some(inp) {
+                pane.handle_input(inp, now_ns, mut actions)
+                dirty = true
+            }
+        }
+
+        // Drain PTY output
+        loop (reads: u64 = 0u64) {
+            if reads >= 8u64 {
+                break
+            }
+            pty_buf.clear()
+            let r = session.poll_read(mut pty_buf) catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+            match r {
+                .Ready(n) => {
+                    if n > 0u64 {
+                        pane.feed(pty_buf.view_of(), now_ns, mut actions)
+                        dirty = true
+                        continue(reads + 1u64)
+                    } else {
+                        break
+                    }
+                }
+                .Pending => {
+                    break
+                }
+                .Eof => {
+                    running = false
+                    break
+                }
+            }
+        }
+
+        if session.has_pending_tx() {
+            let _ = session.flush_tx() catch { std.sys.IoError { .. } => 0u64 }
+        }
+
+        pane.tick(now_ns, mut actions)
+        if actions.len() > 0u64 {
+            drain_actions(mut actions, mut session, mut pane, mut win, now_ns)
+            dirty = true
+        }
+
+        if pane.has_pending_media_sync() {
+            pane.sync_gpu_media(mut win)
+            dirty = true
+        }
+
+        if dirty {
+            scene.invalidate()
+            let fk = scene.step_host_with(pane, mut win, |p, mut v| { draw_pane(p, mut v) })
+            let _ = win.present(mut scene, fk, running)
+            dirty = false
+        }
+    }
+
+    pane.release_gpu_media(mut win)
+    let _ = session.kill_and_close()
+    win.close()
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc } {
+        run_shell()
+    }
+}
+
+test "initial_grid enforces minimums" {
+    let m = ui.terminal.CellMetrics.default_mono()
+    let g = initial_grid(1.0, 1.0, m)
+    assert g.rows >= 2u64
+    assert g.cols >= 2u64
+}
+
+test "parse_config_text reads .bsrc keys" {
+    let cfg = parse_config_text("# comment\nshell=/bin/zsh\nfont=Hack Nerd Font Mono\ntheme=light\nwidth=1280\nheight=720\n", move default_config("/bin/sh", "/tmp"))
+    assert cfg.shell == "/bin/zsh"
+    assert cfg.font == "Hack Nerd Font Mono"
+    assert !cfg.dark
+    assert cfg.width == 1280.0
+    assert cfg.height == 720.0
+}
+
+test "parse_args handles scripting flags and -e" {
+    let args: Vec<str> = ["--title", "Logs", "--cwd", "/var/log", "--theme", "light", "--size", "1200x800", "-e", "htop", "-d", "5"]
+    let cfg = parse_args(args.view_of(), move default_config("/bin/bash", "/home/u"))
+    assert cfg.title == "Logs"
+    assert cfg.cwd == "/var/log"
+    assert !cfg.dark
+    assert cfg.width == 1200.0
+    assert cfg.height == 800.0
+    assert cfg.exec_prog == "htop"
+    assert cfg.exec_args.len() == 2u64
+    assert cfg.exec_args[0u64] == "-d"
+    assert cfg.exec_args[1u64] == "5"
+}
