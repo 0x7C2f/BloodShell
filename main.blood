@@ -3,7 +3,7 @@ namespace bloodshell
 priv struct BsConfig {
     shell: str
     font: str
-    dark: bool
+    theme: str
     width: f32
     height: f32
     title: str
@@ -15,11 +15,43 @@ priv struct BsConfig {
     show_version: bool
 }
 
+priv fn blood_theme() -> ui.terminal.Theme {
+    ui.terminal.Theme {
+        fg: vt.Rgb { r: 244u8, g: 244u8, b: 245u8 },
+        bg: vt.Rgb { r: 17u8, g: 17u8, b: 19u8 },
+        cursor: vt.Rgb { r: 220u8, g: 38u8, b: 38u8 },
+        cursor_text: vt.Rgb { r: 17u8, g: 17u8, b: 19u8 },
+        selection_bg: vt.Rgb { r: 127u8, g: 29u8, b: 29u8 },
+        selection_alpha: 0.65,
+        match_bg: vt.Rgb { r: 153u8, g: 27u8, b: 27u8 },
+        active_match_bg: vt.Rgb { r: 239u8, g: 68u8, b: 68u8 },
+        link_color: vt.Rgb { r: 248u8, g: 113u8, b: 113u8 },
+        ansi: [
+            vt.Rgb { r: 39u8, g: 39u8, b: 42u8 },
+            vt.Rgb { r: 220u8, g: 38u8, b: 38u8 },
+            vt.Rgb { r: 134u8, g: 239u8, b: 172u8 },
+            vt.Rgb { r: 253u8, g: 224u8, b: 71u8 },
+            vt.Rgb { r: 147u8, g: 197u8, b: 253u8 },
+            vt.Rgb { r: 244u8, g: 114u8, b: 182u8 },
+            vt.Rgb { r: 103u8, g: 232u8, b: 249u8 },
+            vt.Rgb { r: 212u8, g: 212u8, b: 216u8 },
+            vt.Rgb { r: 113u8, g: 113u8, b: 122u8 },
+            vt.Rgb { r: 239u8, g: 68u8, b: 68u8 },
+            vt.Rgb { r: 187u8, g: 247u8, b: 208u8 },
+            vt.Rgb { r: 254u8, g: 240u8, b: 138u8 },
+            vt.Rgb { r: 191u8, g: 219u8, b: 254u8 },
+            vt.Rgb { r: 249u8, g: 168u8, b: 212u8 },
+            vt.Rgb { r: 165u8, g: 243u8, b: 252u8 },
+            vt.Rgb { r: 250u8, g: 250u8, b: 250u8 },
+        ],
+    }
+}
+
 priv fn default_config(shell: str, home_dir: str) -> BsConfig {
     BsConfig {
         shell: shell.clone(),
         font: "FiraCode Nerd Font Mono",
-        dark: true,
+        theme: "blood",
         width: 960.0,
         height: 600.0,
         title: "BloodShell",
@@ -78,10 +110,8 @@ priv fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
             i += 2u64
         } else if a == "--theme" && i + 1u64 < args.len() {
             let t = args[i + 1u64]
-            if t == "light" {
-                cfg.dark = false
-            } else if t == "dark" {
-                cfg.dark = true
+            if t == "blood" || t == "dark" || t == "light" {
+                cfg.theme = t.clone()
             }
             i += 2u64
         } else if a == "--size" && i + 1u64 < args.len() {
@@ -113,7 +143,7 @@ priv fn help_text() -> str {
       --title <title>                 Initial window title
       --config <path>                 Config file (default: ~/.bsrc or ~/.bs/config)
       --font <name>                   Primary monospace font family
-      --theme <dark|light>            Color theme
+      --theme <blood|dark|light>      Color theme (default: blood)
       --size <WxH>                    Initial window size (e.g. 1280x720)
       -V, --version                   Print version and exit
       -h, --help                      Print this help and exit
@@ -137,10 +167,8 @@ priv fn parse_config_text(text: str, move base: BsConfig) -> BsConfig {
             "shell" => { cfg.shell = val }
             "font" => { cfg.font = val }
             "theme" => {
-                if val == "light" {
-                    cfg.dark = false
-                } else if val == "dark" {
-                    cfg.dark = true
+                if val == "blood" || val == "dark" || val == "light" {
+                    cfg.theme = val
                 }
             }
             "width" => {
@@ -321,8 +349,8 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
     let win_h: f32 = cfg.height
     let metrics = ui.terminal.CellMetrics.default_mono()
     let grid = initial_grid(win_w, win_h, metrics)
-    let ui_theme = if cfg.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-    let term_theme = if cfg.dark { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light }
+    let ui_theme = if cfg.theme == "light" { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let term_theme = if cfg.theme == "light" { ui.terminal.ThemeKind.Light } else { ui.terminal.ThemeKind.Dark }
 
     let win = ui.Window.open(
         win_w,
@@ -355,6 +383,9 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         term_theme,
         ui.terminal.HostPlatform.current(),
     )
+    if cfg.theme == "blood" {
+        pane.set_custom_theme(move blood_theme(), ui.terminal.ThemeKind.Dark)
+    }
     let tracker = ui.terminal.InputTracker.new()
     let ev_buf = Vec.filled(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
     let pty_buf = std.bytes.Bytes.with_capacity(65536u64)
@@ -480,7 +511,7 @@ test "parse_config_text reads .bsrc keys" {
     let cfg = parse_config_text("# comment\nshell=/bin/zsh\nfont=Hack Nerd Font Mono\ntheme=light\nwidth=1280\nheight=720\n", move default_config("/bin/sh", "/tmp"))
     assert cfg.shell == "/bin/zsh"
     assert cfg.font == "Hack Nerd Font Mono"
-    assert !cfg.dark
+    assert cfg.theme == "light"
     assert cfg.width == 1280.0
     assert cfg.height == 720.0
 }
@@ -490,7 +521,7 @@ test "parse_args handles scripting flags and -e" {
     let cfg = parse_args(args.view_of(), move default_config("/bin/bash", "/home/u"))
     assert cfg.title == "Logs"
     assert cfg.cwd == "/var/log"
-    assert !cfg.dark
+    assert cfg.theme == "light"
     assert cfg.width == 1200.0
     assert cfg.height == 800.0
     assert cfg.exec_prog == "htop"

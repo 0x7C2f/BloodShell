@@ -76,7 +76,7 @@ install_default_config() {
 # BloodShell configuration (~/.bsrc, or ~/.bs/config)
 # shell=/bin/bash
 font=FiraCode Nerd Font Mono
-theme=dark
+theme=blood
 width=960
 height=600
 EOF

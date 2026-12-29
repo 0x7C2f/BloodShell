@@ -70,7 +70,7 @@ Or pass flags for scripts, keybindings, and launchers:
 bs -e htop                        # run a program instead of $SHELL
 bs -c "echo hello && sleep 2"     # run a command via shell -c
 bs --cwd ~/projects --title Dev   # custom working dir & window title
-bs --theme light --size 1280x720  # override theme & initial size
+bs --theme blood --size 1280x720  # override theme & initial size
 bs --font "Hack Nerd Font Mono"   # override primary monospace font
 bs --config ~/.bs/alt.conf        # alternate config file
 bs --version                      # print version and exit
@@ -85,7 +85,7 @@ BloodShell reads `~/.bsrc` first, falling back to `~/.bs/config` (override with 
 # BloodShell configuration (~/.bsrc, or ~/.bs/config)
 # shell=/bin/bash
 font=FiraCode Nerd Font Mono
-theme=dark
+theme=blood
 width=960
 height=600
 ```
@@ -94,7 +94,7 @@ height=600
 |---|---|---|
 | `shell` | Shell executable to spawn | `$SHELL` (fallback `/bin/sh`) |
 | `font` | Primary monospace font family | `FiraCode Nerd Font Mono` |
-| `theme` | Color theme (`dark` or `light`) | `dark` |
+| `theme` | Color theme (`blood`, `dark`, or `light`) | `blood` |
 | `width` | Initial window width (logical pt, min `200`) | `960` |
 | `height` | Initial window height (logical pt, min `120`) | `600` |
 
