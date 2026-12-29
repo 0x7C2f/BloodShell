@@ -540,11 +540,17 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         || win.font(ui.FACE_MONO, "Hack Nerd Font Mono", 0u8)
         || win.font(ui.FACE_MONO, "DejaVu Sans Mono", 0u8)
     let scene: ui.Scene<()> = ui.Scene.new(win_w, win_h)
-    let session = ui.terminal.LocalSession.spawn(
+    let extra_env: Vec<(str, str)> = if cfg.exec_prog.is_empty() {
+        [("FASTFETCH_RAN", "1")]
+    } else {
+        []
+    }
+    let session = ui.terminal.LocalSession.spawn_with_env(
         program,
         cfg.exec_args.view_of(),
         cfg.cwd,
         grid,
+        extra_env.view_of(),
     ) catch {
         err => {
             std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
