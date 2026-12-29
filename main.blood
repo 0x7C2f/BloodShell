@@ -571,13 +571,13 @@ priv fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env, s
     s
 }
 
-priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
     let fallback = ui.terminal.CellMetrics.default_mono()
-    let font = ui.Font { scale: 1.0, face: ui.FACE_MONO, size_pt: font_size_pt, explicit_face: true }
+    let font = ui.Font { scale: 1.0, face, size_pt: font_size_pt, explicit_face: true }
     let sample = std.bytes.of_str("MMMMMMMMMMMMMMMM")
     let gm = win.host_text().line(font, sample, 0u32, 16u32)
     let cell_w = if gm.w > 16.0 { gm.w / 16.0 } else { fallback.cell_w }
-    let fm_opt = win.font_metrics(font_size_pt, ui.FACE_MONO)
+    let fm_opt = win.font_metrics(font_size_pt, face)
     let (ascent, descent, cell_h) = match fm_opt {
         .Some(fm) => {
             let a = if fm.ascent > 1.0 { fm.ascent } else { fallback.ascent }
@@ -627,12 +627,13 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         ui_theme,
         ui.SurfaceMode.Standard {},
     )
-    let _ = win.font(ui.FACE_MONO, cfg.font, 0u8)
-        || win.font(ui.FACE_MONO, "FiraCode Nerd Font Mono", 0u8)
-        || win.font(ui.FACE_MONO, "Hack Nerd Font Mono", 0u8)
-        || win.font(ui.FACE_MONO, "DejaVu Sans Mono", 0u8)
+    let loaded_user = win.font(ui.FACE_USER, cfg.font, 0u8)
+        || win.font(ui.FACE_USER, "FiraCode Nerd Font Mono", 0u8)
+        || win.font(ui.FACE_USER, "Hack Nerd Font Mono", 0u8)
+        || win.font(ui.FACE_USER, "DejaVu Sans Mono", 0u8)
+    let mono_face: u8 = if loaded_user { ui.FACE_USER } else { ui.FACE_MONO }
     let font_size_pt: f32 = 13.0
-    let metrics = measure_mono_metrics(win, font_size_pt)
+    let metrics = measure_mono_metrics(win, font_size_pt, mono_face)
     let grid = initial_grid(win_w, win_h, metrics)
     let scene: ui.Scene<()> = ui.Scene.new(win_w, win_h)
     let extra_env: Vec<(str, str)> = if cfg.exec_prog.is_empty() {
@@ -660,6 +661,7 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         term_theme,
         ui.terminal.HostPlatform.current(),
     )
+    pane.mono_face = mono_face
     pane.set_metrics(metrics, font_size_pt)
     if cfg.theme == "blood" {
         pane.set_custom_theme(move blood_theme(), ui.terminal.ThemeKind.Dark)
