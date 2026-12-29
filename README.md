@@ -119,4 +119,4 @@ height=600
 
 ## License
 
-No license file has been added yet (`packaging/aur/bloodshell-git/PKGBUILD` currently uses `LicenseRef-custom`).
+[MIT](LICENSE)
