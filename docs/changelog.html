@@ -270,43 +270,43 @@
   </main>
 
   <script>
-    const ENTRIES = [{"version": "Unreleased", "date": "2026-12-29", "subject": "Add font size, padding, cursor, color, splash, hot reload, and icon support", "sha": "394bfc2"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Read GPU from sysfs/pci.ids instead of spawning subprocesses", "sha": "2624180"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Harden install.sh with prereq, arch, sudo, and PATH checks", "sha": "b5cfe1b"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Assign Nerd Font to bold, italic, and bold_italic pane faces", "sha": "c89bad3"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Register custom mono font in ui.FACE_USER for Nerd Font icons", "sha": "deff56a"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Measure actual mono font cell metrics to eliminate cursor gap", "sha": "572b5ff"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize", "sha": "e4df47a"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start", "sha": "6fcf27f"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Add native side-by-side system info splash on startup", "sha": "965048b"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Set custom Blood palette as the default terminal theme", "sha": "4b94d6d"}, {"version": "v0.1.0", "date": "2026-12-29", "subject": "Show crimson ASCII logo on interactive startup", "sha": "5264445"}];
-    const PER_PAGE = 8;
+    const SECTIONS = [{"version": "Unreleased", "date": "2026-12-29", "items": [{"subject": "Add font size, padding, cursor, color, splash, hot reload, and icon support", "sha": "394bfc2", "date": "2026-12-29"}]}, {"version": "v0.1.0", "date": "2026-12-29", "items": [{"subject": "Read GPU from sysfs/pci.ids instead of spawning subprocesses", "sha": "2624180", "date": "2026-12-29"}, {"subject": "Harden install.sh with prereq, arch, sudo, and PATH checks", "sha": "b5cfe1b", "date": "2026-12-29"}, {"subject": "Assign Nerd Font to bold, italic, and bold_italic pane faces", "sha": "c89bad3", "date": "2026-12-29"}, {"subject": "Register custom mono font in ui.FACE_USER for Nerd Font icons", "sha": "deff56a", "date": "2026-12-29"}, {"subject": "Measure actual mono font cell metrics to eliminate cursor gap", "sha": "572b5ff", "date": "2026-12-29"}, {"subject": "Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize", "sha": "e4df47a", "date": "2026-12-29"}, {"subject": "Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start", "sha": "6fcf27f", "date": "2026-12-29"}, {"subject": "Add native side-by-side system info splash on startup", "sha": "965048b", "date": "2026-12-29"}, {"subject": "Set custom Blood palette as the default terminal theme", "sha": "4b94d6d", "date": "2026-12-29"}, {"subject": "Show crimson ASCII logo on interactive startup", "sha": "5264445", "date": "2026-12-29"}]}];
     const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
     function getPage() {
-      const n = parseInt((location.hash || "").replace("#page=", ""), 10);
-      const totalPages = Math.max(1, Math.ceil(ENTRIES.length / PER_PAGE));
-      if (!Number.isFinite(n) || n < 1) return 1;
-      return Math.min(n, totalPages);
+      const totalPages = Math.max(1, SECTIONS.length);
+      const raw = (location.hash || "").replace(/^#/, "");
+      if (raw.startsWith("page=")) {
+        const n = parseInt(raw.slice(5), 10);
+        if (Number.isFinite(n) && n >= 1) return Math.min(n, totalPages);
+      }
+      const idx = SECTIONS.findIndex(s => s.version.toLowerCase() === raw.toLowerCase());
+      return idx >= 0 ? idx + 1 : 1;
     }
 
     function render() {
-      const total = ENTRIES.length;
-      const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+      const totalPages = Math.max(1, SECTIONS.length);
       const page = getPage();
-      const start = (page - 1) * PER_PAGE;
-      const slice = ENTRIES.slice(start, start + PER_PAGE);
+      const g = SECTIONS[page - 1];
 
-      document.getElementById("rangeLabel").textContent =
-        total ? `Showing ${start + 1}-${start + slice.length} of ${total}` : "No entries";
-
-      const grouped = [];
-      for (const e of slice) {
-        const last = grouped[grouped.length - 1];
-        if (last && last.version === e.version) last.items.push(e);
-        else grouped.push({ version: e.version, date: e.date, items: [e] });
+      if (!g) {
+        document.getElementById("rangeLabel").textContent = "No entries";
+        document.getElementById("entries").innerHTML = "";
+        document.getElementById("pager").innerHTML = "";
+        return;
       }
 
-      document.getElementById("entries").innerHTML = grouped.map(g => {
-        const cls = g.version === "Unreleased" ? "rel-tag unreleased" : "rel-tag";
-        const rows = g.items.map(item =>
-          `<li><span class="cl-msg">${esc(item.subject)}</span>` +
-          `<span class="cl-meta"><span class="cl-date">${esc(item.date)}</span>` +
-          `<a class="cl-sha" href="https://github.com/0x7C2f/bloodshell/commit/${esc(item.sha)}" target="_blank" rel="noopener">${esc(item.sha)}</a></span></li>`
-        ).join("");
-        return `<section class="release"><div class="rel-head"><span class="${cls}">${esc(g.version)}</span><span class="rel-date">${esc(g.date)}</span><span class="rel-count">${g.items.length} ${g.items.length === 1 ? "change" : "changes"}</span></div><ul class="cl-list">${rows}</ul></section>`;
-      }).join("");
+      document.getElementById("rangeLabel").textContent =
+        `${g.version} (${page} of ${totalPages})`;
+
+      const cls = g.version === "Unreleased" ? "rel-tag unreleased" : "rel-tag";
+      const rows = g.items.map(item =>
+        `<li><span class="cl-msg">${esc(item.subject)}</span>` +
+        `<span class="cl-meta"><span class="cl-date">${esc(item.date || g.date)}</span>` +
+        `<a class="cl-sha" href="https://github.com/0x7C2f/bloodshell/commit/${esc(item.sha)}" target="_blank" rel="noopener">${esc(item.sha)}</a></span></li>`
+      ).join("");
+      document.getElementById("entries").innerHTML =
+        `<section class="release"><div class="rel-head"><span class="${cls}">${esc(g.version)}</span><span class="rel-date">${esc(g.date)}</span><span class="rel-count">${g.items.length} ${g.items.length === 1 ? "change" : "changes"}</span></div><ul class="cl-list">${rows}</ul></section>`;
 
       const pager = document.getElementById("pager");
       if (totalPages <= 1) {
@@ -315,7 +315,8 @@
       }
       let btns = `<button class="pg-btn" ${page <= 1 ? "disabled" : ""} data-p="${page - 1}">Prev</button>`;
       for (let p = 1; p <= totalPages; p++) {
-        btns += `<button class="pg-btn ${p === page ? "active" : ""}" data-p="${p}">${p}</button>`;
+        const label = SECTIONS[p - 1].version;
+        btns += `<button class="pg-btn ${p === page ? "active" : ""}" data-p="${p}">${esc(label)}</button>`;
       }
       btns += `<button class="pg-btn" ${page >= totalPages ? "disabled" : ""} data-p="${page + 1}">Next</button>`;
       pager.innerHTML = btns;

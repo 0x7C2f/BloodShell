@@ -141,18 +141,7 @@ def write_markdown(groups):
 
 
 def write_html(groups):
-    flat = []
-    for g in groups:
-        for item in g["items"]:
-            flat.append(
-                {
-                    "version": g["version"],
-                    "date": item.get("date") or g["date"],
-                    "subject": item["subject"],
-                    "sha": item["sha"],
-                }
-            )
-    payload = json.dumps(flat, ensure_ascii=False).replace("</", "<\\/")
+    payload = json.dumps(groups, ensure_ascii=False).replace("</", "<\\/")
 
     page = f"""<!doctype html>
 <html lang="en">
@@ -426,43 +415,43 @@ def write_html(groups):
   </main>
 
   <script>
-    const ENTRIES = {payload};
-    const PER_PAGE = 8;
+    const SECTIONS = {payload};
     const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
     function getPage() {{
-      const n = parseInt((location.hash || "").replace("#page=", ""), 10);
-      const totalPages = Math.max(1, Math.ceil(ENTRIES.length / PER_PAGE));
-      if (!Number.isFinite(n) || n < 1) return 1;
-      return Math.min(n, totalPages);
+      const totalPages = Math.max(1, SECTIONS.length);
+      const raw = (location.hash || "").replace(/^#/, "");
+      if (raw.startsWith("page=")) {{
+        const n = parseInt(raw.slice(5), 10);
+        if (Number.isFinite(n) && n >= 1) return Math.min(n, totalPages);
+      }}
+      const idx = SECTIONS.findIndex(s => s.version.toLowerCase() === raw.toLowerCase());
+      return idx >= 0 ? idx + 1 : 1;
     }}
 
     function render() {{
-      const total = ENTRIES.length;
-      const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+      const totalPages = Math.max(1, SECTIONS.length);
       const page = getPage();
-      const start = (page - 1) * PER_PAGE;
-      const slice = ENTRIES.slice(start, start + PER_PAGE);
+      const g = SECTIONS[page - 1];
 
-      document.getElementById("rangeLabel").textContent =
-        total ? `Showing ${{start + 1}}-${{start + slice.length}} of ${{total}}` : "No entries";
-
-      const grouped = [];
-      for (const e of slice) {{
-        const last = grouped[grouped.length - 1];
-        if (last && last.version === e.version) last.items.push(e);
-        else grouped.push({{ version: e.version, date: e.date, items: [e] }});
+      if (!g) {{
+        document.getElementById("rangeLabel").textContent = "No entries";
+        document.getElementById("entries").innerHTML = "";
+        document.getElementById("pager").innerHTML = "";
+        return;
       }}
 
-      document.getElementById("entries").innerHTML = grouped.map(g => {{
-        const cls = g.version === "Unreleased" ? "rel-tag unreleased" : "rel-tag";
-        const rows = g.items.map(item =>
-          `<li><span class="cl-msg">${{esc(item.subject)}}</span>` +
-          `<span class="cl-meta"><span class="cl-date">${{esc(item.date)}}</span>` +
-          `<a class="cl-sha" href="https://github.com/0x7C2f/bloodshell/commit/${{esc(item.sha)}}" target="_blank" rel="noopener">${{esc(item.sha)}}</a></span></li>`
-        ).join("");
-        return `<section class="release"><div class="rel-head"><span class="${{cls}}">${{esc(g.version)}}</span><span class="rel-date">${{esc(g.date)}}</span><span class="rel-count">${{g.items.length}} ${{g.items.length === 1 ? "change" : "changes"}}</span></div><ul class="cl-list">${{rows}}</ul></section>`;
-      }}).join("");
+      document.getElementById("rangeLabel").textContent =
+        `${{g.version}} (${{page}} of ${{totalPages}})`;
+
+      const cls = g.version === "Unreleased" ? "rel-tag unreleased" : "rel-tag";
+      const rows = g.items.map(item =>
+        `<li><span class="cl-msg">${{esc(item.subject)}}</span>` +
+        `<span class="cl-meta"><span class="cl-date">${{esc(item.date || g.date)}}</span>` +
+        `<a class="cl-sha" href="https://github.com/0x7C2f/bloodshell/commit/${{esc(item.sha)}}" target="_blank" rel="noopener">${{esc(item.sha)}}</a></span></li>`
+      ).join("");
+      document.getElementById("entries").innerHTML =
+        `<section class="release"><div class="rel-head"><span class="${{cls}}">${{esc(g.version)}}</span><span class="rel-date">${{esc(g.date)}}</span><span class="rel-count">${{g.items.length}} ${{g.items.length === 1 ? "change" : "changes"}}</span></div><ul class="cl-list">${{rows}}</ul></section>`;
 
       const pager = document.getElementById("pager");
       if (totalPages <= 1) {{
@@ -471,7 +460,8 @@ def write_html(groups):
       }}
       let btns = `<button class="pg-btn" ${{page <= 1 ? "disabled" : ""}} data-p="${{page - 1}}">Prev</button>`;
       for (let p = 1; p <= totalPages; p++) {{
-        btns += `<button class="pg-btn ${{p === page ? "active" : ""}}" data-p="${{p}}">${{p}}</button>`;
+        const label = SECTIONS[p - 1].version;
+        btns += `<button class="pg-btn ${{p === page ? "active" : ""}}" data-p="${{p}}">${{esc(label)}}</button>`;
       }}
       btns += `<button class="pg-btn" ${{page >= totalPages ? "disabled" : ""}} data-p="${{page + 1}}">Next</button>`;
       pager.innerHTML = btns;
