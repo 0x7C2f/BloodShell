@@ -2,6 +2,8 @@
 
 # BloodShell (`bs`)
 
+[![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge)
+
 A minimal native GPU terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
 
 **Website:** https://0x7c2f.github.io/bloodshell/ · **Docs:** https://github.com/0x7C2f/bloodshell/wiki
