@@ -627,11 +627,17 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         ui_theme,
         ui.SurfaceMode.Standard {},
     )
-    let loaded_user = win.font(ui.FACE_USER, cfg.font, 0u8)
+    let bold_slot: u8 = ui.FACE_USER + 1u8
+    let loaded_reg = win.font(ui.FACE_USER, cfg.font, 0u8)
         || win.font(ui.FACE_USER, "FiraCode Nerd Font Mono", 0u8)
         || win.font(ui.FACE_USER, "Hack Nerd Font Mono", 0u8)
         || win.font(ui.FACE_USER, "DejaVu Sans Mono", 0u8)
-    let mono_face: u8 = if loaded_user { ui.FACE_USER } else { ui.FACE_MONO }
+    let loaded_bold = win.font(bold_slot, cfg.font, 3u8)
+        || win.font(bold_slot, "FiraCode Nerd Font Mono", 3u8)
+        || win.font(bold_slot, "Hack Nerd Font Mono", 3u8)
+        || win.font(bold_slot, "DejaVu Sans Mono", 3u8)
+    let mono_face: u8 = if loaded_reg { ui.FACE_USER } else { ui.FACE_MONO }
+    let bold_face: u8 = if loaded_bold { bold_slot } else { mono_face }
     let font_size_pt: f32 = 13.0
     let metrics = measure_mono_metrics(win, font_size_pt, mono_face)
     let grid = initial_grid(win_w, win_h, metrics)
@@ -662,6 +668,9 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         ui.terminal.HostPlatform.current(),
     )
     pane.mono_face = mono_face
+    pane.bold_face = bold_face
+    pane.italic_face = mono_face
+    pane.bold_italic_face = bold_face
     pane.set_metrics(metrics, font_size_pt)
     if cfg.theme == "blood" {
         pane.set_custom_theme(move blood_theme(), ui.terminal.ThemeKind.Dark)
