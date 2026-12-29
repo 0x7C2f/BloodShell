@@ -100,10 +100,10 @@ priv fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
             cfg.title = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--cwd" && i + 1u64 < args.len() {
-            cfg.cwd = args[i + 1u64].clone()
+            cfg.cwd = expand_tilde(args[i + 1u64], cfg.cwd)
             i += 2u64
         } else if a == "--config" && i + 1u64 < args.len() {
-            cfg.config_path = args[i + 1u64].clone()
+            cfg.config_path = expand_tilde(args[i + 1u64], cfg.cwd)
             i += 2u64
         } else if a == "--font" && i + 1u64 < args.len() {
             cfg.font = args[i + 1u64].clone()
@@ -150,7 +150,17 @@ priv fn help_text() -> str {
     """
 }
 
-priv fn parse_config_text(text: str, move base: BsConfig) -> BsConfig {
+priv fn expand_tilde(path: str, home_dir: str) -> str {
+    if path == "~" {
+        return home_dir.clone()
+    }
+    if path.starts_with("~/") {
+        return std.path.join(home_dir, path[2u64..path.len()].clone())
+    }
+    path.clone()
+}
+
+priv fn parse_config_text(text: str, home_dir: str, move base: BsConfig) -> BsConfig {
     let cfg = base
     for raw_line in text.lines() {
         let line = raw_line.trim()
@@ -166,6 +176,7 @@ priv fn parse_config_text(text: str, move base: BsConfig) -> BsConfig {
         match key {
             "shell" => { cfg.shell = val }
             "font" => { cfg.font = val }
+            "cwd" => { cfg.cwd = expand_tilde(val, home_dir) }
             "theme" => {
                 if val == "blood" || val == "dark" || val == "light" {
                     cfg.theme = val
@@ -206,7 +217,7 @@ priv fn load_config(home_dir: str, fallback_shell: str, explicit_path: str) -> B
         std.sys.IoError { .. } => return base
         std.Malformed { .. } => return base
     }
-    parse_config_text(text, move base)
+    parse_config_text(text, home_dir, move base)
 }
 
 priv fn pick_shell() -> str needs { std.sys.Env } {
@@ -442,7 +453,51 @@ priv fn logo_lines() -> Vec<str> {
     ]
 }
 
-priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+priv fn parse_gpu_summary(lspci_out: str) -> str {
+    for raw in lspci_out.lines() {
+        let line = raw.trim()
+        if line.contains("VGA compatible controller:") || line.contains("3D controller:") || line.contains("Display controller:") {
+            let marker = "controller: "
+            let idx = line.find(marker) catch { NotFound => continue }
+            let desc = line[(idx + marker.len())..line.len()].trim()
+            let rev = desc.find(" (rev ") catch { NotFound => desc.len() }
+            return desc[0u64..rev].trim()
+        }
+    }
+    ""
+}
+
+priv fn parse_df_summary(df_out: str) -> str {
+    let lines = df_out.lines()
+    if lines.len() < 2u64 {
+        return ""
+    }
+    let cols: Vec<str> = []
+    for tok in lines[lines.len() - 1u64].trim().split(" ") {
+        let t = tok.trim()
+        if !t.is_empty() {
+            cols.push(t)
+        }
+    }
+    // df -h -T: Filesystem Type Size Used Avail Use% Mounted
+    if cols.len() >= 6u64 {
+        return "${cols[3u64]} / ${cols[2u64]} (${cols[5u64]}) - ${cols[1u64]}"
+    }
+    ""
+}
+
+priv fn probe_cmd(program: str, move args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 500000000u64
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return ""
+        std.sys.Nonzero { .. } => return ""
+    }
+    out.stdout
+}
+
+priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let e = std.text.from_scalar(27u32)
     let r = "$e[1;38;2;220;38;38m"
     let d = "$e[38;2;113;113;122m"
@@ -454,7 +509,9 @@ priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env }
     let host = read_file_trimmed("/etc/hostname")
     let host_label = if host.is_empty() { "linux" } else { host }
     let cpu = parse_cpu_summary(read_file_trimmed("/proc/cpuinfo"))
+    let gpu = parse_gpu_summary(probe_cmd("lspci", []))
     let mem = parse_mem_summary(read_file_trimmed("/proc/meminfo"))
+    let disk = parse_df_summary(probe_cmd("df", ["-h", "-T", "/"]))
     let os = parse_os_name(read_file_trimmed("/etc/os-release"))
     let kernel = parse_kernel_summary(read_file_trimmed("/proc/version"))
     let uptime = parse_uptime_summary(read_file_trimmed("/proc/uptime"))
@@ -465,27 +522,36 @@ priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env }
     }
     let sh_name = base_name(shell_bin)
 
-    [
+    let out: Vec<str> = [
         "$w$user$rst $d@$rst $w$host_label$rst",
         "$r■$rst ${w}bloodshell$rst $d·$rst ${d}native GPU terminal$rst",
         "",
         "${r}── VITALS ──────────────────────────$rst",
         "${r}CPU$rst     $t$cpu$rst",
-        "${r}MEMORY$rst  $t$mem$rst",
-        "",
-        "${r}── SYSTEM ──────────────────────────$rst",
-        "${r}OS$rst      $t$os$rst",
-        "${r}KERNEL$rst  $t$kernel$rst",
-        "${r}WM$rst      $t$wm$rst",
-        "${r}SHELL$rst   $t$sh_name$rst",
-        "",
-        "${r}── SESSION ─────────────────────────$rst",
-        "${r}UPTIME$rst  $t$uptime$rst",
-        "${r}TERM$rst    ${t}bs 0.1.0$rst",
     ]
+    if !gpu.is_empty() {
+        out.push("${r}GPU$rst     $t$gpu$rst")
+    }
+    out.push("${r}MEMORY$rst  $t$mem$rst")
+    if !disk.is_empty() {
+        out.push("${r}DISK$rst    $t$disk$rst")
+    }
+    out.push("")
+    out.push("${r}── SYSTEM ──────────────────────────$rst")
+    out.push("${r}OS$rst      $t$os$rst")
+    out.push("${r}KERNEL$rst  $t$kernel$rst")
+    out.push("${r}WM$rst      $t$wm$rst")
+    out.push("${r}SHELL$rst   $t$sh_name$rst")
+    out.push("")
+    out.push("${r}── SESSION ─────────────────────────$rst")
+    out.push("${r}UPTIME$rst  $t$uptime$rst")
+    out.push("${r}TERM$rst    ${t}bs 0.1.0$rst")
+    out.push("")
+    out.push("$e[38;2;39;39;42m●$rst $e[38;2;220;38;38m●$rst $e[38;2;134;239;172m●$rst $e[38;2;253;224;71m●$rst $e[38;2;147;197;253m●$rst $e[38;2;244;114;182m●$rst $e[38;2;103;232;249m●$rst $e[38;2;244;244;245m●$rst")
+    out
 }
 
-priv fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env } {
+priv fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let e = std.text.from_scalar(27u32)
     let r1 = "$e[38;2;239;68;68m"
     let r2 = "$e[38;2;220;38;38m"
@@ -603,6 +669,9 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
                 if cur_w > 0.0 && cur_h > 0.0 {
                     cur_grid = initial_grid(cur_w, cur_h, metrics)
                     scene = ui.Scene.new(cur_w, cur_h)
+                    session.resize(cur_grid, .None) catch {
+                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                    }
                     dirty = true
                 }
             }
@@ -690,9 +759,10 @@ test "initial_grid enforces minimums" {
 }
 
 test "parse_config_text reads .bsrc keys" {
-    let cfg = parse_config_text("# comment\nshell=/bin/zsh\nfont=Hack Nerd Font Mono\ntheme=light\nwidth=1280\nheight=720\n", move default_config("/bin/sh", "/tmp"))
+    let cfg = parse_config_text("# comment\nshell=/bin/zsh\nfont=Hack Nerd Font Mono\ncwd=~/code\ntheme=light\nwidth=1280\nheight=720\n", "/home/u", move default_config("/bin/sh", "/tmp"))
     assert cfg.shell == "/bin/zsh"
     assert cfg.font == "Hack Nerd Font Mono"
+    assert cfg.cwd == "/home/u/code"
     assert cfg.theme == "light"
     assert cfg.width == 1280.0
     assert cfg.height == 720.0
@@ -718,4 +788,8 @@ test "system info parsers format cleanly" {
     assert parse_uptime_summary("29520.45 1234.56") == "8 hours, 12 mins"
     assert parse_mem_summary("MemTotal:       32778240 kB\nMemAvailable:   19640320 kB\n") == "12.52 GiB / 31.25 GiB (40%)"
     assert parse_cpu_summary("processor\t: 0\nmodel name\t: AMD Ryzen 5 5600X\nprocessor\t: 1\n") == "AMD Ryzen 5 5600X (2)"
+    assert parse_gpu_summary("01:00.0 Non-Volatile memory controller: Ultra 3D\n2b:00.0 VGA compatible controller: NVIDIA Corporation GA104 [GeForce RTX 3060] (rev a1)\n") == "NVIDIA Corporation GA104 [GeForce RTX 3060]"
+    assert parse_df_summary("Filesystem     Type   Size  Used Avail Use% Mounted on\n/dev/nvme0n1p1 btrfs  462G  345G  111G  76% /\n") == "345G / 462G (76%) - btrfs"
+    assert expand_tilde("~/projects", "/home/u") == "/home/u/projects"
+    assert expand_tilde("~", "/home/u") == "/home/u"
 }
