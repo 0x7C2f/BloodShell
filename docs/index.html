@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BloodShell (bs) — Native GPU Terminal Emulator</title>
+  <meta name="description" content="A minimal native GPU terminal emulator written in Blood for Wayland / Linux." />
+  <link rel="icon" href="logo.jpeg" type="image/jpeg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0b0b0e;
+      --surface: #111113;
+      --surface-2: #18181b;
+      --border: #27272a;
+      --border-red: rgba(220, 38, 38, 0.35);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --subtle: #71717a;
+      --red: #dc2626;
+      --red-bright: #ef4444;
+      --red-deep: #7f1d1d;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+      background-image:
+        radial-gradient(60rem 36rem at 50% -6rem, rgba(220, 38, 38, 0.16), transparent 65%),
+        linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+      background-size: auto, 48px 48px, 48px 48px;
+    }
+
+    a { color: var(--red-bright); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code, pre {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 11, 14, 0.78);
+      border-bottom: 1px solid rgba(39, 39, 42, 0.75);
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 60px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+
+    .brand:hover { text-decoration: none; }
+
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      object-fit: cover;
+    }
+
+    .brand .tag {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.75rem;
+      color: var(--red-bright);
+      background: rgba(220, 38, 38, 0.12);
+      border: 1px solid var(--border-red);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-weight: 500;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.9rem;
+    }
+
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 40px;
+      text-align: center;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.78rem;
+      color: #fca5a5;
+      background: rgba(127, 29, 29, 0.28);
+      border: 1px solid var(--border-red);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 20px;
+    }
+
+    .pill .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--red-bright);
+      box-shadow: 0 0 10px var(--red-bright);
+    }
+
+    h1 {
+      font-size: clamp(2.4rem, 5vw, 3.6rem);
+      letter-spacing: -0.04em;
+      line-height: 1.1;
+      margin-bottom: 16px;
+    }
+
+    h1 span { color: var(--red-bright); }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 1.08rem;
+      max-width: 620px;
+      margin: 0 auto 28px;
+    }
+
+    .cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      justify-content: center;
+      margin-bottom: 40px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      padding: 11px 20px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+
+    .btn-primary {
+      background: var(--red);
+      border-color: var(--red-bright);
+      color: #fff;
+      box-shadow: 0 8px 28px rgba(220, 38, 38, 0.28);
+    }
+
+    .btn-primary:hover { background: var(--red-bright); }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .btn-secondary:hover { border-color: var(--border-red); background: var(--surface-2); }
+
+    .banner-wrap {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(220, 38, 38, 0.14);
+      background: var(--surface);
+    }
+
+    .banner-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* Sections */
+    section { padding: 48px 0; }
+
+    h2 {
+      font-size: 1.5rem;
+      letter-spacing: -0.025em;
+      margin-bottom: 8px;
+    }
+
+    .section-desc {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-bottom: 24px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .card {
+      background: rgba(17, 17, 19, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      transition: border-color 0.15s ease;
+    }
+
+    .card:hover { border-color: var(--border-red); }
+
+    .card h3 {
+      font-size: 0.98rem;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    .card p {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .code-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .copy-btn {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.74rem;
+      color: var(--muted);
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 3px 9px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { color: var(--text); border-color: var(--border-red); }
+
+    pre {
+      padding: 15px 16px;
+      overflow-x: auto;
+      font-size: 0.86rem;
+      line-height: 1.55;
+      color: #e4e4e7;
+    }
+
+    .hl-r { color: var(--red-bright); }
+    .hl-c { color: var(--subtle); }
+    .hl-g { color: #86efac; }
+
+    /* Footer */
+    footer {
+      margin-top: 32px;
+      padding: 28px 0 40px;
+      border-top: 1px solid var(--border);
+      color: var(--subtle);
+      font-size: 0.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    @media (max-width: 640px) {
+      .nav-links { gap: 12px; font-size: 0.82rem; }
+      .hero { padding-top: 40px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <nav>
+        <a class="brand" href="#">
+          <img src="logo.jpeg" alt="BloodShell logo" />
+          <span>bloodshell</span>
+          <span class="tag">bs</span>
+        </a>
+        <div class="nav-links">
+          <a href="#features">Features</a>
+          <a href="#install">Install</a>
+          <a href="#scripting">Scripting</a>
+          <a href="#config">Config</a>
+          <a href="https://github.com/0x7C2f/bloodshell" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="pill"><span class="dot"></span> v0.1.0 · Wayland / Linux · Built in Blood</div>
+      <h1>blood<span>shell</span></h1>
+      <p class="subtitle">
+        A minimal native GPU terminal emulator written in <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood</a>,
+        powered by <code>wgpu-native</code> v29 with a Blood crimson default theme and scriptable CLI.
+      </p>
+      <div class="cta">
+        <a class="btn btn-primary" href="#install">Install bs</a>
+        <a class="btn btn-secondary" href="https://aur.archlinux.org/packages/bloodshell-git" target="_blank" rel="noopener">AUR Package</a>
+        <a class="btn btn-secondary" href="https://github.com/0x7C2f/bloodshell" target="_blank" rel="noopener">View Source</a>
+      </div>
+      <div class="banner-wrap">
+        <img src="banner.jpeg" alt="BloodShell banner showing logo and Linux terminal mockup" />
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Features</h2>
+      <p class="section-desc">Built on the official Blood <code>ui</code>, <code>ui.tokens</code>, <code>ui.terminal</code>, <code>pty</code>, and <code>vt</code> packages.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>Native GPU Rendering</h3>
+          <p>Runs natively on Wayland / Linux via <code>wgpu-native</code> v29 with crisp Nerd Font Mono fallback support.</p>
+        </div>
+        <div class="card">
+          <h3>Blood Default Theme</h3>
+          <p>Charcoal ground (<code>#111113</code>), crimson cursor (<code>#dc2626</code>), deep red selections, and high-contrast ANSI colors.</p>
+        </div>
+        <div class="card">
+          <h3>Native System Splash</h3>
+          <p>Side-by-side ASCII drop logo and live <code>/proc</code> vitals (CPU, memory, OS, kernel, WM, uptime) on interactive start.</p>
+        </div>
+        <div class="card">
+          <h3>Scriptable CLI</h3>
+          <p>Launch programs or commands directly with <code>-e</code>, <code>-c</code>, <code>--cwd</code>, <code>--title</code>, <code>--theme</code>, and <code>--size</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <h2>Install</h2>
+      <p class="section-desc">Requires Linux x86_64, the <code>blood</code> compiler (<code>0.0.26</code>+), Clang, a Vulkan driver, and Wayland/XCB/FreeType/HarfBuzz/Fontconfig dev packages.</p>
+
+      <div class="code-card">
+        <div class="code-head">
+          <span>Arch Linux / CachyOS (AUR)</span>
+          <button class="copy-btn" data-copy="yay -S bloodshell-git">Copy</button>
+        </div>
+        <pre><span class="hl-g">yay</span> -S bloodshell-git</pre>
+      </div>
+
+      <div class="code-card">
+        <div class="code-head">
+          <span>Install Script (downloads wgpu-native v29, builds ~/.local/bin/bs)</span>
+          <button class="copy-btn" data-copy="git clone https://github.com/0x7C2f/bloodshell.git
+cd bloodshell
+./install.sh">Copy</button>
+        </div>
+        <pre>git clone https://github.com/0x7C2f/bloodshell.git
+cd bloodshell
+./install.sh</pre>
+      </div>
+    </section>
+
+    <section id="scripting">
+      <h2>Usage &amp; Scripting</h2>
+      <p class="section-desc">Run interactively with <code>bs</code> or pass flags for keybindings and scripts. The startup splash is skipped for <code>-e</code> and <code>-c</code>.</p>
+      <div class="code-card">
+        <div class="code-head">
+          <span>CLI examples</span>
+          <button class="copy-btn" data-copy='bs
+bs -e htop
+bs -c "echo hello && sleep 2"
+bs --cwd ~/projects --title Dev --theme blood --size 1280x720'>Copy</button>
+        </div>
+        <pre><span class="hl-r">bs</span>                                  <span class="hl-c"># launch interactive terminal</span>
+<span class="hl-r">bs</span> -e htop                          <span class="hl-c"># run a program instead of $SHELL</span>
+<span class="hl-r">bs</span> -c "echo hello &amp;&amp; sleep 2"       <span class="hl-c"># run a command via shell -c</span>
+<span class="hl-r">bs</span> --cwd ~/projects --title Dev     <span class="hl-c"># custom working dir &amp; window title</span>
+<span class="hl-r">bs</span> --theme blood --size 1280x720    <span class="hl-c"># override theme &amp; initial size</span>
+<span class="hl-r">bs</span> --config ~/.bs/alt.conf          <span class="hl-c"># alternate config file</span>
+<span class="hl-r">bs</span> --version / --help               <span class="hl-c"># print version or usage</span></pre>
+      </div>
+    </section>
+
+    <section id="config">
+      <h2>Configuration</h2>
+      <p class="section-desc">BloodShell reads <code>~/.bsrc</code> first, falling back to <code>~/.bs/config</code>.</p>
+      <div class="code-card">
+        <div class="code-head">
+          <span>~/.bsrc</span>
+          <button class="copy-btn" data-copy="font=FiraCode Nerd Font Mono
+theme=blood
+width=960
+height=600">Copy</button>
+        </div>
+        <pre><span class="hl-c"># BloodShell configuration (~/.bsrc, or ~/.bs/config)</span>
+<span class="hl-c"># shell=/bin/bash</span>
+font=FiraCode Nerd Font Mono
+theme=blood
+width=960
+height=600</pre>
+      </div>
+    </section>
+
+    <footer>
+      <span>BloodShell (<code>bs</code>) v0.1.0 · Built in <a href="https://blood-lang.org" target="_blank" rel="noopener">Blood</a></span>
+      <span>
+        <a href="https://github.com/0x7C2f/bloodshell" target="_blank" rel="noopener">GitHub</a>
+        &nbsp;·&nbsp;
+        <a href="https://aur.archlinux.org/packages/bloodshell-git" target="_blank" rel="noopener">AUR</a>
+      </span>
+    </footer>
+  </main>
+
+  <script>
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copy);
+          const orig = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = orig; }, 1400);
+        } catch {
+          btn.textContent = 'Failed';
+        }
+      });
+    });
+  </script>
+</body>
+</html>

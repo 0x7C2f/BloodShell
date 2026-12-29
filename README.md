@@ -4,6 +4,8 @@
 
 A minimal native GPU terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
 
+**Website:** https://0x7c2f.github.io/bloodshell/
+
 ## Features
 
 - Native Wayland / Linux GPU rendering via `wgpu-native` v29
@@ -107,6 +109,7 @@ height=600
 ├── install.sh                          # One-step Linux installer
 ├── docs/
 │   ├── banner.jpeg                     # Project banner
+│   ├── index.html                      # GitHub Pages site
 │   ├── logo.ascii                      # Startup ASCII logo
 │   └── logo.jpeg                       # Project logo
 └── packaging/aur/bloodshell-git/
