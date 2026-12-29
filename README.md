@@ -106,13 +106,20 @@ height=600
 
 ```text
 .
-├── main.blood                          # Window loop, PTY I/O, CLI & .bsrc config
+├── main.blood                          # Window loop, PTY I/O, font metrics & hot reload
+├── config.blood                        # BsConfig, .bsrc parser, CLI flags & hex parsing
+├── theme.blood                         # Blood palette, theme resolver & cursor sequences
+├── splash.blood                        # ASCII logo & native /proc + sysfs/pci.ids splash
 ├── package.blood / package.lock        # Blood manifest and locked dependencies
-├── install.sh                          # One-step Linux installer
+├── install.sh                          # One-step Linux installer (binary, icon, desktop entry)
+├── scripts/
+│   ├── gen-changelog.py                # Product-only changelog generator
+│   └── gen-wiki.py                     # Rebuilds docs/wiki.html from wiki/*.md
 ├── docs/
 │   ├── banner.jpeg                     # Project banner
 │   ├── index.html                      # GitHub Pages site
 │   ├── wiki.html                       # On-site Wiki viewer (sidebar layout)
+│   ├── changelog.html                  # On-site Changelog viewer
 │   ├── logo.ascii                      # Startup ASCII logo
 │   └── logo.jpeg                       # Project logo
 └── packaging/aur/bloodshell-git/

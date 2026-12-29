@@ -1,0 +1,295 @@
+namespace bloodshell
+
+priv fn read_file_trimmed(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return ""
+        std.Malformed { .. } => return ""
+    }
+    text.trim()
+}
+
+pub fn parse_os_name(os_release: str) -> str {
+    for raw in os_release.lines() {
+        let line = raw.trim()
+        if line.starts_with("PRETTY_NAME=") {
+            let v = line[12u64..line.len()].trim()
+            return v.replace("\"", "")
+        }
+    }
+    "Linux"
+}
+
+pub fn parse_cpu_summary(cpuinfo: str) -> str {
+    let model = ""
+    let cores: u64 = 0u64
+    for raw in cpuinfo.lines() {
+        let line = raw.trim()
+        if line.starts_with("processor") {
+            cores += 1u64
+        } else if model.is_empty() && line.starts_with("model name") {
+            let colon = line.find(":") catch { NotFound => continue }
+            model = line[(colon + 1u64)..line.len()].trim()
+        }
+    }
+    if model.is_empty() {
+        return "$cores cores"
+    }
+    "$model ($cores)"
+}
+
+priv fn parse_mem_line(line: str) -> u64 {
+    let colon = line.find(":") catch { NotFound => return 0u64 }
+    let rest = line[(colon + 1u64)..line.len()].trim()
+    let sp = rest.find(" ") catch { NotFound => rest.len() }
+    std.num.parse_u64(rest[0u64..sp].trim()) catch {
+        Malformed { .. } => 0u64
+        std.Overflow => 0u64
+    }
+}
+
+priv fn format_gib(kib: u64) -> str {
+    let whole = kib / 1048576u64
+    let frac = ((kib % 1048576u64) * 100u64) / 1048576u64
+    let fstr = if frac < 10u64 { "0$frac" } else { "$frac" }
+    "$whole.$fstr GiB"
+}
+
+pub fn parse_mem_summary(meminfo: str) -> str {
+    let total_kb: u64 = 0u64
+    let avail_kb: u64 = 0u64
+    for raw in meminfo.lines() {
+        let line = raw.trim()
+        if line.starts_with("MemTotal:") {
+            total_kb = parse_mem_line(line)
+        } else if line.starts_with("MemAvailable:") {
+            avail_kb = parse_mem_line(line)
+        }
+    }
+    if total_kb == 0u64 {
+        return "unknown"
+    }
+    let used_kb = if total_kb > avail_kb { total_kb - avail_kb } else { 0u64 }
+    let pct = (used_kb * 100u64) / total_kb
+    "${format_gib(used_kb)} / ${format_gib(total_kb)} ($pct%)"
+}
+
+pub fn parse_kernel_summary(proc_version: str) -> str {
+    let parts = proc_version.trim().split(" ")
+    if parts.len() >= 3u64 {
+        return "Linux ${parts[2u64]}"
+    }
+    "Linux"
+}
+
+pub fn parse_uptime_summary(proc_uptime: str) -> str {
+    let trimmed = proc_uptime.trim()
+    let dot = trimmed.find(".") catch { NotFound => trimmed.len() }
+    let secs = std.num.parse_u64(trimmed[0u64..dot]) catch {
+        Malformed { .. } => return "unknown"
+        std.Overflow => return "unknown"
+    }
+    let days = secs / 86400u64
+    let hours = (secs % 86400u64) / 3600u64
+    let mins = (secs % 3600u64) / 60u64
+    if days > 0u64 {
+        return "$days days, $hours hours, $mins mins"
+    }
+    if hours > 0u64 {
+        return "$hours hours, $mins mins"
+    }
+    "$mins mins"
+}
+
+priv fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() > 0u64 {
+        return parts[parts.len() - 1u64].clone()
+    }
+    path.clone()
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    let cur = out.len()
+    loop (i: u64 = cur) {
+        if i >= width {
+            break
+        }
+        out.push(" ")
+        continue(i + 1u64)
+    }
+    out
+}
+
+priv fn logo_lines() -> Vec<str> {
+    [
+        "               :-",
+        "              =%%+",
+        "            .#@%###:",
+        "           =%%%%*%##=",
+        "         .+%%%*. +%#**:",
+        "        -**#%=    :#*:.",
+        "       +*+#*.       .-*@#. ",
+        "     :.:=*=        -*%@*:.",
+        "    +@#-.        :***=: -+*+.",
+        "  .:.=#@%=       *+++   :+*#*:",
+        " .#+=: -#@#=.    :+***+-.:::-*-",
+        " **=+-   :+##+.    .-=*###*+- :.",
+        ":**+=      =**#=        :=#%%#:",
+        ":*+++.   :+**=.            =%%%.",
+        " +++=  -*#+-   :-----=:   ..=%%.",
+        " .-. -**+:     .:.::::.  .=:-@-",
+        "   :+*=:               :==--+- ",
+        "    .. .-=-::.....::-+++=--:",
+        "       :--===+++++**++=-:.",
+        "          ..:------:..",
+    ]
+}
+
+pub fn parse_pci_id(uevent: str) -> Option<(str, str)> {
+    for raw in uevent.lines() {
+        let line = raw.trim()
+        if line.starts_with("PCI_ID=") {
+            let val = line[7u64..line.len()].trim()
+            let colon = val.find(":") catch { NotFound => return .None }
+            let vendor = std.text.ascii_lower_str(val[0u64..colon].clone())
+            let device = std.text.ascii_lower_str(val[(colon + 1u64)..val.len()].clone())
+            return .Some((vendor, device))
+        }
+    }
+    .None
+}
+
+pub fn lookup_pci_name(vendor: str, device: str, pci_ids: str) -> str {
+    let in_vendor = false
+    let vendor_name = ""
+    for raw in pci_ids.lines() {
+        if raw.is_empty() || raw.starts_with("#") {
+            continue
+        }
+        if !raw.starts_with("\t") {
+            if in_vendor {
+                break
+            }
+            if raw.starts_with("$vendor ") {
+                in_vendor = true
+                vendor_name = raw[vendor.len()..raw.len()].trim()
+            }
+        } else if in_vendor && !raw.starts_with("\t\t") {
+            let entry = raw[1u64..raw.len()]
+            if entry.starts_with("$device ") {
+                let dev_name = entry[device.len()..entry.len()].trim()
+                if !vendor_name.is_empty() {
+                    return "$vendor_name $dev_name"
+                }
+                return dev_name
+            }
+        }
+    }
+    vendor_name
+}
+
+priv fn read_gpu_summary() -> str needs { std.sys.Fs } {
+    let pci_ids = {
+        let a = read_file_trimmed("/usr/share/hwdata/pci.ids")
+        if !a.is_empty() { a } else { read_file_trimmed("/usr/share/misc/pci.ids") }
+    }
+    for idx in 0u64..4u64 {
+        let uevent = read_file_trimmed("/sys/class/drm/card$idx/device/uevent")
+        if uevent.is_empty() {
+            continue
+        }
+        if parse_pci_id(uevent) is .Some((vendor, device)) {
+            if !pci_ids.is_empty() {
+                let name = lookup_pci_name(vendor, device, pci_ids)
+                if !name.is_empty() {
+                    return name
+                }
+            }
+            return "$vendor:$device"
+        }
+    }
+    ""
+}
+
+priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let e = std.text.from_scalar(27u32)
+    let r = "$e[1;38;2;220;38;38m"
+    let d = "$e[38;2;113;113;122m"
+    let w = "$e[1;38;2;244;244;245m"
+    let t = "$e[0;38;2;228;228;231m"
+    let rst = "$e[0m"
+
+    let user = std.sys.Env.var("USER") ?? "user"
+    let host = read_file_trimmed("/etc/hostname")
+    let host_label = if host.is_empty() { "linux" } else { host }
+    let cpu = parse_cpu_summary(read_file_trimmed("/proc/cpuinfo"))
+    let gpu = read_gpu_summary()
+    let mem = parse_mem_summary(read_file_trimmed("/proc/meminfo"))
+    let os = parse_os_name(read_file_trimmed("/etc/os-release"))
+    let kernel = parse_kernel_summary(read_file_trimmed("/proc/version"))
+    let uptime = parse_uptime_summary(read_file_trimmed("/proc/uptime"))
+    let wm = if std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        "Hyprland"
+    } else {
+        std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "Wayland"
+    }
+    let sh_name = base_name(shell_bin)
+
+    let out: Vec<str> = [
+        "$w$user$rst $d@$rst $w$host_label$rst",
+        "$r■$rst ${w}bloodshell$rst $d·$rst ${d}native GPU terminal$rst",
+        "",
+        "${r}── VITALS ──────────────────────────$rst",
+        "${r}CPU$rst     $t$cpu$rst",
+    ]
+    if !gpu.is_empty() {
+        out.push("${r}GPU$rst     $t$gpu$rst")
+    }
+    out.push("${r}MEMORY$rst  $t$mem$rst")
+    out.push("")
+    out.push("${r}── SYSTEM ──────────────────────────$rst")
+    out.push("${r}OS$rst      $t$os$rst")
+    out.push("${r}KERNEL$rst  $t$kernel$rst")
+    out.push("${r}WM$rst      $t$wm$rst")
+    out.push("${r}SHELL$rst   $t$sh_name$rst")
+    out.push("")
+    out.push("${r}── SESSION ─────────────────────────$rst")
+    out.push("${r}UPTIME$rst  $t$uptime$rst")
+    out.push("${r}TERM$rst    ${t}bs 0.1.0$rst")
+    out.push("")
+    out.push("$e[38;2;39;39;42m●$rst $e[38;2;220;38;38m●$rst $e[38;2;134;239;172m●$rst $e[38;2;253;224;71m●$rst $e[38;2;147;197;253m●$rst $e[38;2;244;114;182m●$rst $e[38;2;103;232;249m●$rst $e[38;2;244;244;245m●$rst")
+    out
+}
+
+pub fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let e = std.text.from_scalar(27u32)
+    let r1 = "$e[38;2;239;68;68m"
+    let r2 = "$e[38;2;220;38;38m"
+    let r3 = "$e[38;2;185;28;28m"
+    let rst = "$e[0m"
+    let logo = logo_lines()
+    let info = info_lines(shell_bin)
+    let rows = if logo.len() > info.len() { logo.len() } else { info.len() }
+    let s = ""
+    for i in 0u64..rows {
+        let color = if i < 6u64 { r1 } else if i < 12u64 { r2 } else { r3 }
+        let lpart = if i < logo.len() { pad_right(logo[i], 35u64) } else { pad_right("", 35u64) }
+        let rpart = if i < info.len() { info[i] } else { "" }
+        s.push("$color$lpart$rst  $rpart\r\n")
+    }
+    s.push("\r\n")
+    s
+}
+
+test "system info parsers format cleanly" {
+    assert parse_os_name("NAME=Arch\nPRETTY_NAME=\"CachyOS Linux\"\n") == "CachyOS Linux"
+    assert parse_kernel_summary("Linux version 7.4.0-6-cachyos (gcc) #1") == "Linux 7.4.0-6-cachyos"
+    assert parse_uptime_summary("29520.45 1234.56") == "8 hours, 12 mins"
+    assert parse_mem_summary("MemTotal:       32778240 kB\nMemAvailable:   19640320 kB\n") == "12.52 GiB / 31.25 GiB (40%)"
+    assert parse_cpu_summary("processor\t: 0\nmodel name\t: AMD Ryzen 5 5600X\nprocessor\t: 1\n") == "AMD Ryzen 5 5600X (2)"
+    assert parse_pci_id("DRIVER=nvidia\nPCI_ID=10DE:2487\n") == .Some(("10de", "2487"))
+    assert lookup_pci_name("10de", "2487", "10de  NVIDIA Corporation\n\t2487  GA104 [GeForce RTX 3060]\n") == "NVIDIA Corporation GA104 [GeForce RTX 3060]"
+    assert expand_tilde("~/projects", "/home/u") == "/home/u/projects"
+    assert expand_tilde("~", "/home/u") == "/home/u"
+}

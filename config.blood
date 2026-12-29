@@ -1,0 +1,352 @@
+namespace bloodshell
+
+pub struct BsConfig {
+    shell: str
+    font: str
+    font_size: f32
+    pad_x: f32
+    pad_y: f32
+    theme: str
+    fg_hex: str
+    bg_hex: str
+    cursor_hex: str
+    cursor_shape: str
+    cursor_blink: bool
+    splash: bool
+    width: f32
+    height: f32
+    title: str
+    cwd: str
+    config_path: str
+    exec_prog: str
+    exec_args: Vec<str>
+    show_help: bool
+    show_version: bool
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b - 48u8)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b - 55u8)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b - 87u8)
+    }
+    .None
+}
+
+pub fn parse_hex_rgb(spec: str) -> Option<vt.Rgb> {
+    let s = spec.trim()
+    let raw = if s.starts_with("#") { s[1u64..s.len()].clone() } else { s.clone() }
+    if raw.len() != 6u64 {
+        return .None
+    }
+    let .Some(r1) = hex_nibble(raw.byte(0u64)) else { return .None }
+    let .Some(r2) = hex_nibble(raw.byte(1u64)) else { return .None }
+    let .Some(g1) = hex_nibble(raw.byte(2u64)) else { return .None }
+    let .Some(g2) = hex_nibble(raw.byte(3u64)) else { return .None }
+    let .Some(b1) = hex_nibble(raw.byte(4u64)) else { return .None }
+    let .Some(b2) = hex_nibble(raw.byte(5u64)) else { return .None }
+    .Some(vt.Rgb {
+        r: (r1 * 16u8) + r2,
+        g: (g1 * 16u8) + g2,
+        b: (b1 * 16u8) + b2,
+    })
+}
+
+priv fn parse_bool(val: str) -> Option<bool> {
+    let v = std.text.ascii_lower_str(val.trim().clone())
+    if v == "true" || v == "1" || v == "yes" || v == "on" {
+        return .Some(true)
+    }
+    if v == "false" || v == "0" || v == "no" || v == "off" {
+        return .Some(false)
+    }
+    .None
+}
+
+pub fn default_config(shell: str, home_dir: str) -> BsConfig {
+    BsConfig {
+        shell: shell.clone(),
+        font: "FiraCode Nerd Font Mono",
+        font_size: 13.0,
+        pad_x: 10.0,
+        pad_y: 8.0,
+        theme: "blood",
+        fg_hex: "",
+        bg_hex: "",
+        cursor_hex: "",
+        cursor_shape: "block",
+        cursor_blink: true,
+        splash: true,
+        width: 960.0,
+        height: 600.0,
+        title: "BloodShell",
+        cwd: home_dir.clone(),
+        config_path: "",
+        exec_prog: "",
+        exec_args: [],
+        show_help: false,
+        show_version: false,
+    }
+}
+
+pub fn parse_size(spec: str) -> Option<(f32, f32)> {
+    let sep = spec.find("x") catch { NotFound => return .None }
+    let w = std.num.parse_f64(spec[0u64..sep].trim()) catch { Malformed { .. } => return .None }
+    let h = std.num.parse_f64(spec[(sep + 1u64)..spec.len()].trim()) catch { Malformed { .. } => return .None }
+    if w >= 200.0 && h >= 120.0 {
+        return .Some((w.to_f32(), h.to_f32()))
+    }
+    .None
+}
+
+pub fn expand_tilde(path: str, home_dir: str) -> str {
+    if path == "~" {
+        return home_dir.clone()
+    }
+    if path.starts_with("~/") {
+        return std.path.join(home_dir, path[2u64..path.len()].clone())
+    }
+    path.clone()
+}
+
+pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
+    let cfg = base
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            cfg.show_help = true
+            i += 1u64
+        } else if a == "-V" || a == "--version" {
+            cfg.show_version = true
+            i += 1u64
+        } else if (a == "-e" || a == "--command") && i + 1u64 < args.len() {
+            cfg.exec_prog = args[i + 1u64].clone()
+            cfg.exec_args.clear()
+            for j in (i + 2u64)..args.len() {
+                cfg.exec_args.push(args[j].clone())
+            }
+            break
+        } else if a == "-c" && i + 1u64 < args.len() {
+            cfg.exec_prog = cfg.shell.clone()
+            cfg.exec_args = ["-c", args[i + 1u64].clone()]
+            i += 2u64
+        } else if a == "--title" && i + 1u64 < args.len() {
+            cfg.title = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--cwd" && i + 1u64 < args.len() {
+            cfg.cwd = expand_tilde(args[i + 1u64], cfg.cwd)
+            i += 2u64
+        } else if a == "--config" && i + 1u64 < args.len() {
+            cfg.config_path = expand_tilde(args[i + 1u64], cfg.cwd)
+            i += 2u64
+        } else if a == "--font" && i + 1u64 < args.len() {
+            cfg.font = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--font-size" && i + 1u64 < args.len() {
+            let sz = std.num.parse_f64(args[i + 1u64]) catch { Malformed { .. } => 0.0 }
+            if sz >= 6.0 && sz <= 48.0 {
+                cfg.font_size = sz.to_f32()
+            }
+            i += 2u64
+        } else if a == "--no-splash" {
+            cfg.splash = false
+            i += 1u64
+        } else if a == "--theme" && i + 1u64 < args.len() {
+            let t = args[i + 1u64]
+            if t == "blood" || t == "dark" || t == "light" {
+                cfg.theme = t.clone()
+            }
+            i += 2u64
+        } else if a == "--size" && i + 1u64 < args.len() {
+            if parse_size(args[i + 1u64]) is .Some((w, h)) {
+                cfg.width = w
+                cfg.height = h
+            }
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    cfg
+}
+
+pub fn help_text() -> str {
+    """
+    bs (BloodShell 0.1.0) - native GPU terminal emulator
+
+    Usage:
+      bs [options]
+      bs -e <program> [args...]
+      bs -c <shell-command>
+
+    Options:
+      -e, --command <prog> [args...]  Run program instead of shell
+      -c <command>                    Run command via shell -c
+      --cwd <dir>                     Initial working directory
+      --title <title>                 Initial window title
+      --config <path>                 Config file (default: ~/.bsrc or ~/.bs/config)
+      --font <name>                   Primary monospace font family
+      --font-size <pt>                Font size in points (6-48, default: 13)
+      --no-splash                     Disable native startup splash
+      --theme <blood|dark|light>      Color theme (default: blood)
+      --size <WxH>                    Initial window size (e.g. 1280x720)
+      -V, --version                   Print version and exit
+      -h, --help                      Print this help and exit
+    """
+}
+
+pub fn parse_config_text(text: str, home_dir: str, move base: BsConfig) -> BsConfig {
+    let cfg = base
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let eq = line.find("=") catch { NotFound => continue }
+        let key = line[0u64..eq].trim()
+        let val = line[(eq + 1u64)..line.len()].trim()
+        if val.is_empty() {
+            continue
+        }
+        match key {
+            "shell" => { cfg.shell = val }
+            "font" => { cfg.font = val }
+            "font_size" => {
+                let sz = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
+                if sz >= 6.0 && sz <= 48.0 {
+                    cfg.font_size = sz.to_f32()
+                }
+            }
+            "pad_x" => {
+                let px = std.num.parse_f64(val) catch { Malformed { .. } => -1.0 }
+                if px >= 0.0 && px <= 64.0 {
+                    cfg.pad_x = px.to_f32()
+                }
+            }
+            "pad_y" => {
+                let py = std.num.parse_f64(val) catch { Malformed { .. } => -1.0 }
+                if py >= 0.0 && py <= 64.0 {
+                    cfg.pad_y = py.to_f32()
+                }
+            }
+            "cwd" => { cfg.cwd = expand_tilde(val, home_dir) }
+            "fg" => { cfg.fg_hex = val }
+            "bg" => { cfg.bg_hex = val }
+            "cursor" => { cfg.cursor_hex = val }
+            "cursor_shape" => {
+                let sh = std.text.ascii_lower_str(val)
+                if sh == "block" || sh == "bar" || sh == "underline" {
+                    cfg.cursor_shape = sh
+                }
+            }
+            "cursor_blink" => {
+                if parse_bool(val) is .Some(b) {
+                    cfg.cursor_blink = b
+                }
+            }
+            "splash" => {
+                if parse_bool(val) is .Some(b) {
+                    cfg.splash = b
+                }
+            }
+            "theme" => {
+                if val == "blood" || val == "dark" || val == "light" {
+                    cfg.theme = val
+                }
+            }
+            "width" => {
+                let w = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
+                if w >= 200.0 {
+                    cfg.width = w.to_f32()
+                }
+            }
+            "height" => {
+                let h = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
+                if h >= 120.0 {
+                    cfg.height = h.to_f32()
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+pub fn load_config(home_dir: str, fallback_shell: str, explicit_path: str) -> BsConfig needs { std.sys.Fs } {
+    let base = default_config(fallback_shell, home_dir)
+    let rc_path = std.path.join(home_dir, ".bsrc")
+    let dir_cfg_path = std.path.join(std.path.join(home_dir, ".bs"), "config")
+    let path = if !explicit_path.is_empty() {
+        explicit_path.clone()
+    } else if std.sys.Fs.exists(rc_path) catch { std.sys.IoError { .. } => false } {
+        rc_path
+    } else if std.sys.Fs.exists(dir_cfg_path) catch { std.sys.IoError { .. } => false } {
+        dir_cfg_path
+    } else {
+        return base
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return base
+        std.Malformed { .. } => return base
+    }
+    parse_config_text(text, home_dir, move base)
+}
+
+pub fn pick_shell() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SHELL") is .Some(s) && s.len() > 0u64 {
+        return s
+    }
+    "/bin/sh"
+}
+
+pub fn pick_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(h) && h.len() > 0u64 {
+        return h
+    }
+    "/"
+}
+
+test "parse_config_text reads .bsrc keys" {
+    let cfg = parse_config_text("# comment\nshell=/bin/zsh\nfont=Hack Nerd Font Mono\ncwd=~/code\ntheme=light\nwidth=1280\nheight=720\n", "/home/u", move default_config("/bin/sh", "/tmp"))
+    assert cfg.shell == "/bin/zsh"
+    assert cfg.font == "Hack Nerd Font Mono"
+    assert cfg.cwd == "/home/u/code"
+    assert cfg.theme == "light"
+    assert cfg.width == 1280.0
+    assert cfg.height == 720.0
+}
+
+test "parse_args handles scripting flags and -e" {
+    let args: Vec<str> = ["--title", "Logs", "--cwd", "/var/log", "--theme", "light", "--size", "1200x800", "-e", "htop", "-d", "5"]
+    let cfg = parse_args(args.view_of(), move default_config("/bin/bash", "/home/u"))
+    assert cfg.title == "Logs"
+    assert cfg.cwd == "/var/log"
+    assert cfg.theme == "light"
+    assert cfg.width == 1200.0
+    assert cfg.height == 800.0
+    assert cfg.exec_prog == "htop"
+    assert cfg.exec_args.len() == 2u64
+    assert cfg.exec_args[0u64] == "-d"
+    assert cfg.exec_args[1u64] == "5"
+}
+
+test "parse_hex_rgb and cursor config" {
+    assert parse_hex_rgb("#dc2626") == .Some(vt.Rgb { r: 220u8, g: 38u8, b: 38u8 })
+    assert parse_hex_rgb("111113") == .Some(vt.Rgb { r: 17u8, g: 17u8, b: 19u8 })
+    assert parse_hex_rgb("bad").is_none()
+    let cfg = parse_config_text("font_size=15\npad_x=12\npad_y=6\nsplash=false\ncursor_shape=bar\ncursor_blink=false\nfg=#fafafa\nbg=#09090b\ncursor=#ef4444\n", "/home/u", move default_config("/bin/sh", "/tmp"))
+    assert cfg.font_size == 15.0
+    assert cfg.pad_x == 12.0
+    assert cfg.pad_y == 6.0
+    assert !cfg.splash
+    assert cfg.cursor_shape == "bar"
+    assert !cfg.cursor_blink
+    assert cfg.fg_hex == "#fafafa"
+    assert cfg.bg_hex == "#09090b"
+    assert cfg.cursor_hex == "#ef4444"
+}

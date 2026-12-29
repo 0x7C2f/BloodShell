@@ -11,7 +11,7 @@ import re
 ROOT = Path(__file__).resolve().parent.parent
 
 # Product files whose changes belong in the public changelog.
-PRODUCT_FILES = {"main.blood", "package.blood", "package.lock", "install.sh"}
+PRODUCT_FILES = {"main.blood", "config.blood", "theme.blood", "splash.blood", "package.blood", "package.lock", "install.sh"}
 
 # Skip housekeeping/docs/site/packaging subjects even if they touch a product file.
 SKIP_SUBJECT_RE = re.compile(
