@@ -9,6 +9,31 @@ BIN_ALIAS="$HOME/.local/bin/bloodshell"
 DESKTOP_DIR="$HOME/.local/share/applications"
 DESKTOP_FILE="$DESKTOP_DIR/bloodshell.desktop"
 
+check_prereqs() {
+  local missing=0
+  for cmd in blood clang; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      echo "error: required command '$cmd' not found on PATH" >&2
+      missing=1
+    fi
+  done
+  if [[ "$missing" -ne 0 ]]; then
+    echo "Install the Blood compiler (https://blood-lang.org) and Clang, then re-run ./install.sh." >&2
+    exit 1
+  fi
+}
+
+wgpu_archive_name() {
+  case "$(uname -m)" in
+    x86_64)  echo "wgpu-linux-x86_64-release.zip" ;;
+    aarch64) echo "wgpu-linux-aarch64-release.zip" ;;
+    *)
+      echo "error: unsupported architecture '$(uname -m)' for prebuilt wgpu-native" >&2
+      exit 1
+      ;;
+  esac
+}
+
 ensure_wgpu_native() {
   if [[ -f /usr/local/include/webgpu/webgpu.h && -f /usr/local/include/webgpu/wgpu.h ]] \
      || [[ -f /usr/include/webgpu/webgpu.h && -f /usr/include/webgpu/wgpu.h ]]; then
@@ -17,17 +42,34 @@ ensure_wgpu_native() {
   fi
 
   if [[ ! -f "$WGPU_PREFIX/include/webgpu/webgpu.h" || ! -f "$WGPU_PREFIX/lib/libwgpu_native.so" ]]; then
-    echo "Downloading wgpu-native $WGPU_VER..."
+    for cmd in curl unzip; do
+      if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "error: '$cmd' is required to download wgpu-native" >&2
+        exit 1
+      fi
+    done
+    local archive
+    archive="$(wgpu_archive_name)"
+    echo "Downloading wgpu-native $WGPU_VER ($archive)..."
     mkdir -p "$WGPU_PREFIX"
     local tmp
     tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' RETURN
-    curl -fsSL -o "$tmp/wgpu.zip" \
-      "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VER}/wgpu-linux-x86_64-release.zip"
+    if ! curl -fsSL -o "$tmp/wgpu.zip" \
+      "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VER}/${archive}"; then
+      rm -rf "$tmp"
+      echo "error: failed to download wgpu-native $WGPU_VER" >&2
+      exit 1
+    fi
     unzip -q -o "$tmp/wgpu.zip" -d "$WGPU_PREFIX"
+    rm -rf "$tmp"
   fi
 
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "error: 'sudo' is required to install wgpu-native into /usr/local" >&2
+    exit 1
+  fi
   echo "Installing wgpu-native $WGPU_VER into /usr/local (requires sudo)..."
+  sudo mkdir -p /usr/local/include /usr/local/lib
   sudo cp -r "$WGPU_PREFIX/include/webgpu" /usr/local/include/
   sudo cp "$WGPU_PREFIX/lib/libwgpu_native."* /usr/local/lib/
   sudo ldconfig
@@ -75,7 +117,8 @@ install_default_config() {
     cat > "$HOME/.bsrc" <<'EOF'
 # BloodShell configuration (~/.bsrc, or ~/.bs/config)
 # shell=/bin/bash
-font=FiraCode Nerd Font Mono
+# font=FiraCode Nerd Font Mono
+# cwd=~
 theme=blood
 width=960
 height=600
@@ -83,9 +126,14 @@ EOF
   fi
 }
 
+check_prereqs
 ensure_wgpu_native
 build_bloodshell
 install_default_config
 install_desktop_entry
 
 echo "BloodShell installed to $BIN_OUT and registered in $DESKTOP_FILE"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "Note: add \$HOME/.local/bin to your PATH to run 'bs' directly." ;;
+esac
