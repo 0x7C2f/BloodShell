@@ -3,7 +3,16 @@ namespace bloodshell
 priv struct BsConfig {
     shell: str
     font: str
+    font_size: f32
+    pad_x: f32
+    pad_y: f32
     theme: str
+    fg_hex: str
+    bg_hex: str
+    cursor_hex: str
+    cursor_shape: str
+    cursor_blink: bool
+    splash: bool
     width: f32
     height: f32
     title: str
@@ -13,6 +22,88 @@ priv struct BsConfig {
     exec_args: Vec<str>
     show_help: bool
     show_version: bool
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b - 48u8)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b - 55u8)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b - 87u8)
+    }
+    .None
+}
+
+priv fn parse_hex_rgb(spec: str) -> Option<vt.Rgb> {
+    let s = spec.trim()
+    let raw = if s.starts_with("#") { s[1u64..s.len()].clone() } else { s.clone() }
+    if raw.len() != 6u64 {
+        return .None
+    }
+    let .Some(r1) = hex_nibble(raw.byte(0u64)) else { return .None }
+    let .Some(r2) = hex_nibble(raw.byte(1u64)) else { return .None }
+    let .Some(g1) = hex_nibble(raw.byte(2u64)) else { return .None }
+    let .Some(g2) = hex_nibble(raw.byte(3u64)) else { return .None }
+    let .Some(b1) = hex_nibble(raw.byte(4u64)) else { return .None }
+    let .Some(b2) = hex_nibble(raw.byte(5u64)) else { return .None }
+    .Some(vt.Rgb {
+        r: (r1 * 16u8) + r2,
+        g: (g1 * 16u8) + g2,
+        b: (b1 * 16u8) + b2,
+    })
+}
+
+priv fn parse_bool(val: str) -> Option<bool> {
+    let v = std.text.ascii_lower_str(val.trim().clone())
+    if v == "true" || v == "1" || v == "yes" || v == "on" {
+        return .Some(true)
+    }
+    if v == "false" || v == "0" || v == "no" || v == "off" {
+        return .Some(false)
+    }
+    .None
+}
+
+priv fn resolve_theme(cfg: BsConfig) -> ui.terminal.Theme {
+    let th = if cfg.theme == "light" {
+        ui.terminal.Theme.light()
+    } else if cfg.theme == "dark" {
+        ui.terminal.Theme.dark()
+    } else {
+        blood_theme()
+    }
+    if !cfg.fg_hex.is_empty() {
+        if parse_hex_rgb(cfg.fg_hex) is .Some(rgb) {
+            th.fg = rgb
+        }
+    }
+    if !cfg.bg_hex.is_empty() {
+        if parse_hex_rgb(cfg.bg_hex) is .Some(rgb) {
+            th.bg = rgb
+            th.cursor_text = rgb
+        }
+    }
+    if !cfg.cursor_hex.is_empty() {
+        if parse_hex_rgb(cfg.cursor_hex) is .Some(rgb) {
+            th.cursor = rgb
+        }
+    }
+    th
+}
+
+priv fn cursor_style_seq(shape: str, blink: bool) -> str {
+    let e = std.text.from_scalar(27u32)
+    let code = if shape == "bar" {
+        if blink { "5" } else { "6" }
+    } else if shape == "underline" {
+        if blink { "3" } else { "4" }
+    } else {
+        if blink { "1" } else { "2" }
+    }
+    "$e[$code q"
 }
 
 priv fn blood_theme() -> ui.terminal.Theme {
@@ -51,7 +142,16 @@ priv fn default_config(shell: str, home_dir: str) -> BsConfig {
     BsConfig {
         shell: shell.clone(),
         font: "FiraCode Nerd Font Mono",
+        font_size: 13.0,
+        pad_x: 10.0,
+        pad_y: 8.0,
         theme: "blood",
+        fg_hex: "",
+        bg_hex: "",
+        cursor_hex: "",
+        cursor_shape: "block",
+        cursor_blink: true,
+        splash: true,
         width: 960.0,
         height: 600.0,
         title: "BloodShell",
@@ -108,6 +208,15 @@ priv fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
         } else if a == "--font" && i + 1u64 < args.len() {
             cfg.font = args[i + 1u64].clone()
             i += 2u64
+        } else if a == "--font-size" && i + 1u64 < args.len() {
+            let sz = std.num.parse_f64(args[i + 1u64]) catch { Malformed { .. } => 0.0 }
+            if sz >= 6.0 && sz <= 48.0 {
+                cfg.font_size = sz.to_f32()
+            }
+            i += 2u64
+        } else if a == "--no-splash" {
+            cfg.splash = false
+            i += 1u64
         } else if a == "--theme" && i + 1u64 < args.len() {
             let t = args[i + 1u64]
             if t == "blood" || t == "dark" || t == "light" {
@@ -143,6 +252,8 @@ priv fn help_text() -> str {
       --title <title>                 Initial window title
       --config <path>                 Config file (default: ~/.bsrc or ~/.bs/config)
       --font <name>                   Primary monospace font family
+      --font-size <pt>                Font size in points (6-48, default: 13)
+      --no-splash                     Disable native startup splash
       --theme <blood|dark|light>      Color theme (default: blood)
       --size <WxH>                    Initial window size (e.g. 1280x720)
       -V, --version                   Print version and exit
@@ -176,7 +287,44 @@ priv fn parse_config_text(text: str, home_dir: str, move base: BsConfig) -> BsCo
         match key {
             "shell" => { cfg.shell = val }
             "font" => { cfg.font = val }
+            "font_size" => {
+                let sz = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
+                if sz >= 6.0 && sz <= 48.0 {
+                    cfg.font_size = sz.to_f32()
+                }
+            }
+            "pad_x" => {
+                let px = std.num.parse_f64(val) catch { Malformed { .. } => -1.0 }
+                if px >= 0.0 && px <= 64.0 {
+                    cfg.pad_x = px.to_f32()
+                }
+            }
+            "pad_y" => {
+                let py = std.num.parse_f64(val) catch { Malformed { .. } => -1.0 }
+                if py >= 0.0 && py <= 64.0 {
+                    cfg.pad_y = py.to_f32()
+                }
+            }
             "cwd" => { cfg.cwd = expand_tilde(val, home_dir) }
+            "fg" => { cfg.fg_hex = val }
+            "bg" => { cfg.bg_hex = val }
+            "cursor" => { cfg.cursor_hex = val }
+            "cursor_shape" => {
+                let sh = std.text.ascii_lower_str(val.clone())
+                if sh == "block" || sh == "bar" || sh == "underline" {
+                    cfg.cursor_shape = sh
+                }
+            }
+            "cursor_blink" => {
+                if parse_bool(val) is .Some(b) {
+                    cfg.cursor_blink = b
+                }
+            }
+            "splash" => {
+                if parse_bool(val) is .Some(b) {
+                    cfg.splash = b
+                }
+            }
             "theme" => {
                 if val == "blood" || val == "dark" || val == "light" {
                     cfg.theme = val
@@ -589,7 +737,7 @@ priv fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env } 
     s
 }
 
-priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8, pad_x: f32, pad_y: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
     let fallback = ui.terminal.CellMetrics.default_mono()
     let font = ui.Font { scale: 1.0, face, size_pt: font_size_pt, explicit_face: true }
     let sample = std.bytes.of_str("MMMMMMMMMMMMMMMM")
@@ -611,10 +759,47 @@ priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8) -> ui.
         cell_h,
         ascent,
         descent,
-        pad_x: fallback.pad_x,
-        pad_y: fallback.pad_y,
+        pad_x,
+        pad_y,
         scale_factor: 1.0,
     }
+}
+
+priv fn load_mono_faces(mut win: ui.Window, font_name: str) -> (u8, u8) needs { ui.WindowHost } {
+    let bold_slot: u8 = ui.FACE_USER + 1u8
+    let loaded_reg = win.font(ui.FACE_USER, font_name, 0u8)
+        || win.font(ui.FACE_USER, "FiraCode Nerd Font Mono", 0u8)
+        || win.font(ui.FACE_USER, "Hack Nerd Font Mono", 0u8)
+        || win.font(ui.FACE_USER, "DejaVu Sans Mono", 0u8)
+    let loaded_bold = win.font(bold_slot, font_name, 3u8)
+        || win.font(bold_slot, "FiraCode Nerd Font Mono", 3u8)
+        || win.font(bold_slot, "Hack Nerd Font Mono", 3u8)
+        || win.font(bold_slot, "DejaVu Sans Mono", 3u8)
+    let mono_face: u8 = if loaded_reg { ui.FACE_USER } else { ui.FACE_MONO }
+    let bold_face: u8 = if loaded_bold { bold_slot } else { mono_face }
+    (mono_face, bold_face)
+}
+
+priv fn apply_pane_style(
+    mut pane: ui.terminal.PaneState,
+    cfg: BsConfig,
+    mono_face: u8,
+    bold_face: u8,
+    metrics: ui.terminal.CellMetrics,
+    now_ns: u64,
+    mut actions: Vec<ui.terminal.PaneAction>,
+) {
+    let term_theme = if cfg.theme == "light" { ui.terminal.ThemeKind.Light } else { ui.terminal.ThemeKind.Dark }
+    let resolved = resolve_theme(cfg)
+    pane.set_custom_theme(move resolved, term_theme)
+    pane.mono_face = mono_face
+    pane.bold_face = bold_face
+    pane.italic_face = mono_face
+    pane.bold_italic_face = bold_face
+    pane.cursor_blink_enabled = cfg.cursor_blink
+    pane.set_metrics(metrics, cfg.font_size)
+    let seq = cursor_style_seq(cfg.cursor_shape, cfg.cursor_blink)
+    pane.feed(std.bytes.of_str(seq).view_of(), now_ns, mut actions)
 }
 
 priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc } {
@@ -645,22 +830,12 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         ui_theme,
         ui.SurfaceMode.Standard {},
     )
-    let bold_slot: u8 = ui.FACE_USER + 1u8
-    let loaded_reg = win.font(ui.FACE_USER, cfg.font, 0u8)
-        || win.font(ui.FACE_USER, "FiraCode Nerd Font Mono", 0u8)
-        || win.font(ui.FACE_USER, "Hack Nerd Font Mono", 0u8)
-        || win.font(ui.FACE_USER, "DejaVu Sans Mono", 0u8)
-    let loaded_bold = win.font(bold_slot, cfg.font, 3u8)
-        || win.font(bold_slot, "FiraCode Nerd Font Mono", 3u8)
-        || win.font(bold_slot, "Hack Nerd Font Mono", 3u8)
-        || win.font(bold_slot, "DejaVu Sans Mono", 3u8)
-    let mono_face: u8 = if loaded_reg { ui.FACE_USER } else { ui.FACE_MONO }
-    let bold_face: u8 = if loaded_bold { bold_slot } else { mono_face }
-    let font_size_pt: f32 = 13.0
-    let metrics = measure_mono_metrics(win, font_size_pt, mono_face)
+    let (mono_face, bold_face) = load_mono_faces(mut win, cfg.font)
+    let metrics = measure_mono_metrics(win, cfg.font_size, mono_face, cfg.pad_x, cfg.pad_y)
     let grid = initial_grid(win_w, win_h, metrics)
     let scene: ui.Scene<()> = ui.Scene.new(win_w, win_h)
-    let extra_env: Vec<(str, str)> = if cfg.exec_prog.is_empty() {
+    let show_splash = cfg.splash && cfg.exec_prog.is_empty()
+    let extra_env: Vec<(str, str)> = if show_splash {
         [("FASTFETCH_RAN", "1")]
     } else {
         []
@@ -685,21 +860,15 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         term_theme,
         ui.terminal.HostPlatform.current(),
     )
-    pane.mono_face = mono_face
-    pane.bold_face = bold_face
-    pane.italic_face = mono_face
-    pane.bold_italic_face = bold_face
-    pane.set_metrics(metrics, font_size_pt)
-    if cfg.theme == "blood" {
-        pane.set_custom_theme(move blood_theme(), ui.terminal.ThemeKind.Dark)
-    }
     let tracker = ui.terminal.InputTracker.new()
     let ev_buf = Vec.filled(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
     let pty_buf = std.bytes.Bytes.with_capacity(65536u64)
     let actions: Vec<ui.terminal.PaneAction> = []
-    if cfg.exec_prog.is_empty() {
+    let start_ns = std.sys.Clock.now()
+    apply_pane_style(mut pane, cfg, mono_face, bold_face, metrics, start_ns, mut actions)
+    if show_splash {
         let banner = startup_banner(program)
-        pane.feed(std.bytes.of_str(banner).view_of(), std.sys.Clock.now(), mut actions)
+        pane.feed(std.bytes.of_str(banner).view_of(), start_ns, mut actions)
     }
     let cur_w: f32 = win_w
     let cur_h: f32 = win_h
@@ -732,6 +901,24 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
                         std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
                     }
                     dirty = true
+                }
+            }
+            if ev.kind == ui.engine.EV_KEY {
+                let kmods = ui.terminal.mods_from_host_for(ev.mods, ui.terminal.HostPlatform.current())
+                if kmods.ctrl && kmods.shift && (ev.a == 114i32 || ev.a == 82i32) {
+                    let rcfg_file = load_config(home_dir, fallback_shell, pre.config_path)
+                    let rcfg = parse_args(raw_args.view_of(), move rcfg_file)
+                    let (rm, rb) = load_mono_faces(mut win, rcfg.font)
+                    mono_face = rm
+                    bold_face = rb
+                    metrics = measure_mono_metrics(win, rcfg.font_size, mono_face, rcfg.pad_x, rcfg.pad_y)
+                    apply_pane_style(mut pane, rcfg, mono_face, bold_face, metrics, now_ns, mut actions)
+                    cur_grid = initial_grid(cur_w, cur_h, metrics)
+                    session.resize(cur_grid, .None) catch {
+                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                    }
+                    dirty = true
+                    continue
                 }
             }
             let ime_text = if ev.kind == ui.engine.EV_COMMIT {
@@ -851,4 +1038,20 @@ test "system info parsers format cleanly" {
     assert lookup_pci_name("10de", "2487", "10de  NVIDIA Corporation\n\t2487  GA104 [GeForce RTX 3060]\n") == "NVIDIA Corporation GA104 [GeForce RTX 3060]"
     assert expand_tilde("~/projects", "/home/u") == "/home/u/projects"
     assert expand_tilde("~", "/home/u") == "/home/u"
+}
+
+test "parse_hex_rgb and cursor config" {
+    assert parse_hex_rgb("#dc2626") == .Some(vt.Rgb { r: 220u8, g: 38u8, b: 38u8 })
+    assert parse_hex_rgb("111113") == .Some(vt.Rgb { r: 17u8, g: 17u8, b: 19u8 })
+    assert parse_hex_rgb("bad").is_none()
+    let cfg = parse_config_text("font_size=15\npad_x=12\npad_y=6\nsplash=false\ncursor_shape=bar\ncursor_blink=false\nfg=#fafafa\nbg=#09090b\ncursor=#ef4444\n", "/home/u", move default_config("/bin/sh", "/tmp"))
+    assert cfg.font_size == 15.0
+    assert cfg.pad_x == 12.0
+    assert cfg.pad_y == 6.0
+    assert !cfg.splash
+    assert cfg.cursor_shape == "bar"
+    assert !cfg.cursor_blink
+    assert cfg.fg_hex == "#fafafa"
+    assert cfg.bg_hex == "#09090b"
+    assert cfg.cursor_hex == "#ef4444"
 }

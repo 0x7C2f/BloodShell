@@ -90,6 +90,13 @@ build_bloodshell() {
 }
 
 install_desktop_entry() {
+  local icon_val="utilities-terminal"
+  if [[ -f "$REPO_DIR/docs/logo.jpeg" ]]; then
+    local icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
+    mkdir -p "$icon_dir"
+    cp "$REPO_DIR/docs/logo.jpeg" "$icon_dir/bloodshell.jpg"
+    icon_val="$icon_dir/bloodshell.jpg"
+  fi
   mkdir -p "$DESKTOP_DIR"
   cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
@@ -98,9 +105,10 @@ Name=BloodShell
 GenericName=Terminal Emulator
 Comment=Native GPU terminal emulator written in Blood
 Exec=$BIN_OUT
-Icon=utilities-terminal
+Icon=$icon_val
 Terminal=false
 Categories=System;TerminalEmulator;
+StartupWMClass=BloodShell
 NoDisplay=false
 EOF
   if command -v desktop-file-validate >/dev/null 2>&1; then
@@ -118,7 +126,16 @@ install_default_config() {
 # BloodShell configuration (~/.bsrc, or ~/.bs/config)
 # shell=/bin/bash
 # font=FiraCode Nerd Font Mono
+# font_size=13
+# pad_x=10
+# pad_y=8
 # cwd=~
+# splash=true
+# cursor_shape=block
+# cursor_blink=true
+# fg=#f4f4f5
+# bg=#111113
+# cursor=#dc2626
 theme=blood
 width=960
 height=600
