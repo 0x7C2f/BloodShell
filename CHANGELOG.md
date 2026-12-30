@@ -2,6 +2,10 @@
 
 Notable changes to BloodShell.
 
+## v0.1.5 (2026-12-30)
+
+- chore: declare explicit package capabilities in package.blood ([`e6b11c6`](https://github.com/0x7C2f/bloodshell/commit/e6b11c6))
+
 ## v0.1.4 (2026-12-30)
 
 - fix: download Blood archive by expected name in release.yml; bump 0.1.4 ([`75b41c1`](https://github.com/0x7C2f/bloodshell/commit/75b41c1))
