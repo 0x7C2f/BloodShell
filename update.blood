@@ -1,6 +1,6 @@
 namespace bloodshell
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.4"
 const UPDATE_API_URL: str = "https://api.github.com/repos/0x7C2f/bloodshell/releases/latest"
 const UPDATE_RELEASES_URL: str = "https://github.com/0x7C2f/bloodshell/releases/latest"
 const UPDATE_CACHE_TTL_NS: u64 = 24u64 * 60u64 * 60u64 * 1000000000u64
@@ -202,9 +202,9 @@ test "github release tag is parsed" {
 test "update banner includes versions and release link" {
     let banner = format_update_banner("v0.2.0")
     assert banner.contains("Update available: v0.2.0")
-    assert banner.contains("current v0.1.0")
+    assert banner.contains("current v${VERSION}")
     assert banner.contains("github.com/0x7C2f/bloodshell/releases/latest")
-    assert format_update_banner("0.1.0").is_empty()
+    assert format_update_banner(VERSION).is_empty()
 }
 
 test "latest release is fetched through the http client" {
