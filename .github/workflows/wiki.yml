@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "README.md"
       - "wiki/**"
       - "docs/wiki.html"
       - ".github/workflows/wiki.yml"
@@ -21,18 +22,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rebuild docs/wiki.html from wiki/*.md
+      - name: Rebuild docs/wiki.html from README.md and wiki/*.md
+        env:
+          REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           import re
           from pathlib import Path
 
+          REPO = os.environ.get("REPO", "0x7C2f/BloodShell")
           WIKI_DIR = Path("wiki")
           OUT_HTML = Path("docs/wiki.html")
 
           PAGE_SPECS = [
-              ("home", "Home", "GETTING STARTED", "Home.md"),
+              ("home", "Home", "GETTING STARTED", "README.md"),
               ("installation", "Installation", "GETTING STARTED", "Installation.md"),
               ("configuration", "Configuration", "GUIDES", "Configuration.md"),
               ("scripting-and-cli", "Scripting & CLI", "GUIDES", "Scripting-and-CLI.md"),
@@ -40,9 +45,19 @@ jobs:
               ("security-and-scanning", "Security & Scanning", "ARCHITECTURE", "Security-and-Scanning.md"),
           ]
 
+          def rewrite_readme_for_pages(md: str) -> str:
+              md = md.replace("\u2014", "-")
+              md = md.replace("(docs/banner.jpeg)", "(banner.jpeg)")
+              md = md.replace("](LICENSE)", f"](https://github.com/{REPO}/blob/main/LICENSE)")
+              md = re.sub(r"\[([^\]]+)\]\(wiki/([^)#]+)\.md\)", r"[[\2|\1]]", md)
+              return md
+
           pages = []
           for pid, title, group, fname in PAGE_SPECS:
-              md = (WIKI_DIR / fname).read_text(encoding="utf-8").replace("\u2014", "-")
+              if fname == "README.md":
+                  md = rewrite_readme_for_pages(Path("README.md").read_text(encoding="utf-8"))
+              else:
+                  md = (WIKI_DIR / fname).read_text(encoding="utf-8").replace("\u2014", "-")
               pages.append({"id": pid, "title": title, "group": group, "file": fname, "md": md})
           payload = json.dumps(pages, ensure_ascii=False).replace("</", "<\\/")
 
@@ -57,7 +72,7 @@ jobs:
           if count != 1:
               raise RuntimeError("Could not locate 'const PAGES = [...];' in docs/wiki.html")
           OUT_HTML.write_text(new_html, encoding="utf-8")
-          print(f"Rebuilt docs/wiki.html from {len(pages)} wiki markdown files")
+          print(f"Rebuilt docs/wiki.html from README.md and {len(pages) - 1} wiki markdown files")
           PY
 
       - name: Commit updated docs/wiki.html
@@ -71,6 +86,46 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/wiki.html
-          git commit -m "Rebuild docs/wiki.html from wiki markdown [skip ci]"
+          git commit -m "docs: rebuild wiki.html from README and wiki [skip ci]"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git push origin main
+
+      - name: Sync README.md and wiki/*.md to GitHub Wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          wiki_tmp="$(mktemp -d)"
+          trap 'rm -rf "$wiki_tmp"' EXIT
+          if ! git clone "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.wiki.git" "$wiki_tmp/wiki"; then
+            echo "error: failed to clone ${REPO}.wiki.git (ensure GitHub Wiki is enabled and initialized)" >&2
+            exit 1
+          fi
+          python3 - "$wiki_tmp/wiki" "$REPO" <<'PY'
+          import re
+          import shutil
+          import sys
+          from pathlib import Path
+
+          wiki_out = Path(sys.argv[1])
+          repo = sys.argv[2]
+
+          readme = Path("README.md").read_text(encoding="utf-8")
+          readme = readme.replace("(docs/banner.jpeg)", f"(https://raw.githubusercontent.com/{repo}/main/docs/banner.jpeg)")
+          readme = readme.replace("](LICENSE)", f"](https://github.com/{repo}/blob/main/LICENSE)")
+          readme = re.sub(r"\[([^\]]+)\]\(wiki/([^)#]+)\.md\)", r"[[\2|\1]]", readme)
+          (wiki_out / "Home.md").write_text(readme, encoding="utf-8")
+
+          for src in Path("wiki").glob("*.md"):
+              shutil.copy2(src, wiki_out / src.name)
+          PY
+          cd "$wiki_tmp/wiki"
+          if git status --porcelain | grep -q .; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "Sync wiki from README.md and wiki/"
+            git push origin HEAD
+          else
+            echo "GitHub Wiki is already up to date"
+          fi

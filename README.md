@@ -122,6 +122,14 @@ height=600
 | `width` | Initial window width (logical pt, min `200`) | `960` |
 | `height` | Initial window height (logical pt, min `120`) | `600` |
 
+## Documentation
+
+- [Installation](wiki/Installation.md) - AUR, `./install.sh`, manual build, and `wgpu-native` v29 requirements
+- [Configuration](wiki/Configuration.md) - `~/.config/bloodshell/config` / `~/.bsrc` / `~/.bs/config`, live reloading, themes, and Nerd Font setup
+- [Scripting & CLI](wiki/Scripting-and-CLI.md) - `-e`, `-c`, `--cwd`, `--title`, `--config`, `--font`, `--theme`, `--size`, and Hyprland examples
+- [Startup Splash](wiki/Startup-Splash.md) - native ASCII logo, live `/proc` + sysfs/`pci.ids` vitals, and `FASTFETCH_RAN=1`
+- [Security & Scanning](wiki/Security-and-Scanning.md) - `blood-scanner` 91/100 (A) breakdown, FFI boundaries, and vulnerability reporting
+
 ## Repository Layout
 
 ```text
