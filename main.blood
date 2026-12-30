@@ -13,7 +13,7 @@ priv fn drain_actions(
     mut pane: ui.terminal.PaneState,
     mut win: ui.Window,
     now_ns: u64,
-) needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio } {
+) needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl } {
     for i in 0u64..actions.len() {
         let act = actions.get_cloned(i)
         if act is .Some(a) {
@@ -26,6 +26,11 @@ priv fn drain_actions(
                 }
                 .CopyText(text) => {
                     let _ = win.clipboard_write(text)
+                }
+                .OpenLink(target) => {
+                    if target is .Url(u) {
+                        open_url_safe(u)
+                    }
                 }
                 .RequestPaste => {
                     if win.clipboard_read() is .Some(text) {
@@ -70,6 +75,58 @@ priv fn read_ime_text(win: ui.Window, is_commit: bool) -> str needs { ui.WindowH
             std.sys.Stdio.eprintln("bs: invalid UTF-8 from IME")
             ""
         }
+    }
+}
+
+priv fn read_metrics_cache(home_dir: str, key: str) -> Option<ui.terminal.CellMetrics> needs { std.sys.Fs } {
+    if home_dir.is_empty() {
+        return .None
+    }
+    let path = std.path.join(std.path.join(home_dir, ".bs"), "metrics.cache")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let line = text.trim()
+    if !line.starts_with("$key=") {
+        return .None
+    }
+    let parts = line[(key.len() + 1u64)..line.len()].trim().split(",")
+    if parts.len() != 6u64 {
+        return .None
+    }
+    let cw = std.num.parse_f64(parts[0u64]) catch { Malformed { .. } => return .None }
+    let ch = std.num.parse_f64(parts[1u64]) catch { Malformed { .. } => return .None }
+    let asc = std.num.parse_f64(parts[2u64]) catch { Malformed { .. } => return .None }
+    let desc = std.num.parse_f64(parts[3u64]) catch { Malformed { .. } => return .None }
+    let px = std.num.parse_f64(parts[4u64]) catch { Malformed { .. } => return .None }
+    let py = std.num.parse_f64(parts[5u64]) catch { Malformed { .. } => return .None }
+    if cw <= 0.0 || ch <= 0.0 {
+        return .None
+    }
+    .Some(ui.terminal.CellMetrics {
+        cell_w: cw.to_f32(),
+        cell_h: ch.to_f32(),
+        ascent: asc.to_f32(),
+        descent: desc.to_f32(),
+        pad_x: px.to_f32(),
+        pad_y: py.to_f32(),
+        scale_factor: 1.0,
+    })
+}
+
+priv fn write_metrics_cache(home_dir: str, key: str, m: ui.terminal.CellMetrics) needs { std.sys.Fs, std.sys.Stdio } {
+    if home_dir.is_empty() {
+        return
+    }
+    let dir = std.path.join(home_dir, ".bs")
+    let _ = std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to create ~/.bs cache dir")
+    }
+    let path = std.path.join(dir, "metrics.cache")
+    let body = "$key=${m.cell_w},${m.cell_h},${m.ascent},${m.descent},${m.pad_x},${m.pad_y}\n"
+    let _ = std.sys.write_text(path, body) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to write metrics cache")
     }
 }
 
@@ -138,7 +195,7 @@ priv fn apply_pane_style(
     pane.feed(std.bytes.of_str(seq).view_of(), now_ns, mut actions)
 }
 
-priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc } {
+priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh } {
     let home_dir = pick_home()
     let fallback_shell = pick_shell()
     let raw_args = std.os.args()
@@ -151,13 +208,71 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         let _ = std.sys.Stdio.write_out("bs 0.1.0\n") catch { std.sys.IoError { .. } => return 1u8 }
         return 0u8
     }
+    if pre.shell_mode {
+        let cmd = if pre.exec_args.len() >= 1u64 { pre.exec_args[pre.exec_args.len() - 1u64] } else { "" }
+        let exec_str = if !pre.exec_prog.is_empty() && pre.exec_args.len() >= 2u64 && pre.exec_args[0u64] == "-c" {
+            cmd
+        } else {
+            ""
+        }
+        return run_builtin_shell(exec_str)
+    }
     let file_cfg = load_config(home_dir, fallback_shell, pre.config_path)
     let cfg = parse_args(raw_args.view_of(), move file_cfg)
-    let program = if !cfg.exec_prog.is_empty() { cfg.exec_prog } else { cfg.shell }
+    let program = if !cfg.exec_prog.is_empty() {
+        cfg.exec_prog
+    } else if cfg.shell == "builtin" || cfg.shell == "bsh" {
+        cfg.exec_args = ["--shell"]
+        let self_bin = std.path.join(home_dir, ".local/bin/bs")
+        if std.sys.Fs.exists(self_bin) catch { std.sys.IoError { .. } => false } { self_bin } else { "bs" }
+    } else {
+        cfg.shell
+    }
+    let show_splash = cfg.splash && cfg.exec_prog.is_empty()
+    if !cfg.gpu {
+        let has_wayland = (std.sys.Env.var("WAYLAND_DISPLAY") ?? "").len() > 0u64
+        let has_x11 = (std.sys.Env.var("DISPLAY") ?? "").len() > 0u64
+        if has_wayland || !has_x11 {
+            return run_shm_shell(cfg, program, show_splash, resolve_theme(cfg))
+        }
+        std.sys.Stdio.eprintln("bs: wl_shm requires Wayland; falling back to X11 backend")
+    }
     let win_w: f32 = cfg.width
     let win_h: f32 = cfg.height
     let ui_theme = if cfg.theme == "light" { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     let term_theme = if cfg.theme == "light" { ui.terminal.ThemeKind.Light } else { ui.terminal.ThemeKind.Dark }
+
+    // Estimate initial grid from cached metrics (or default) and spawn PTY first
+    // so shell startup overlaps with Wayland/Vulkan window initialization.
+    let mkey = "${cfg.font}:${cfg.font_size}:${cfg.pad_x}:${cfg.pad_y}"
+    let cached_metrics: Option<ui.terminal.CellMetrics> = if cfg.metrics_cache { read_metrics_cache(home_dir, mkey) } else { .None }
+    let est_metrics = match cached_metrics {
+        .Some(cm) => cm
+        .None => ui.terminal.CellMetrics.default_mono()
+    }
+    let est_grid = initial_grid(win_w, win_h, est_metrics)
+    let extra_env: Vec<(str, str)> = if cfg.exec_prog.is_empty() {
+        [("FASTFETCH_RAN", "1")]
+    } else {
+        []
+    }
+    let early_session: Option<ui.terminal.LocalSession> = if cfg.early_pty {
+        let s = ui.terminal.LocalSession.spawn_with_env(
+            program,
+            cfg.exec_args.view_of(),
+            cfg.cwd,
+            est_grid,
+            extra_env.view_of(),
+        ) catch {
+            err => {
+                std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+                return 1u8
+            }
+        }
+        .Some(s)
+    } else {
+        .None
+    }
 
     let win = ui.Window.open(
         win_w,
@@ -167,28 +282,43 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         ui.SurfaceMode.Standard {},
     )
     let (mono_face, bold_face) = load_mono_faces(mut win, cfg.font)
-    let metrics = measure_mono_metrics(win, cfg.font_size, mono_face, cfg.pad_x, cfg.pad_y)
-    let grid = initial_grid(win_w, win_h, metrics)
-    let scene: ui.Scene<()> = ui.Scene.new(win_w, win_h)
-    let show_splash = cfg.splash && cfg.exec_prog.is_empty()
-    let extra_env: Vec<(str, str)> = if show_splash {
-        [("FASTFETCH_RAN", "1")]
-    } else {
-        []
-    }
-    let session = ui.terminal.LocalSession.spawn_with_env(
-        program,
-        cfg.exec_args.view_of(),
-        cfg.cwd,
-        grid,
-        extra_env.view_of(),
-    ) catch {
-        err => {
-            std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
-            win.close()
-            return 1u8
+    let metrics = match cached_metrics {
+        .Some(cm) => cm
+        .None => {
+            let measured = measure_mono_metrics(win, cfg.font_size, mono_face, cfg.pad_x, cfg.pad_y)
+            if cfg.metrics_cache {
+                write_metrics_cache(home_dir, mkey, measured)
+            }
+            measured
         }
     }
+    let grid = initial_grid(win_w, win_h, metrics)
+    let session: ui.terminal.LocalSession = match move early_session {
+        .Some(s) => {
+            if grid.rows != est_grid.rows || grid.cols != est_grid.cols {
+                s.resize(grid, .None) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                }
+            }
+            s
+        }
+        .None => {
+            ui.terminal.LocalSession.spawn_with_env(
+                program,
+                cfg.exec_args.view_of(),
+                cfg.cwd,
+                grid,
+                extra_env.view_of(),
+            ) catch {
+                err => {
+                    win.close()
+                    std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+                    return 1u8
+                }
+            }
+        }
+    }
+    let scene: ui.Scene<()> = ui.Scene.new(win_w, win_h)
 
     let pane = ui.terminal.PaneState.with_platform(
         grid.rows,
@@ -198,32 +328,55 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
     )
     let tracker = ui.terminal.InputTracker.new()
     let ev_buf = Vec.filled(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
-    let pty_buf = std.bytes.Bytes.with_capacity(65536u64)
+    let pty_buf = std.bytes.Bytes.with_capacity(262144u64)
     let actions: Vec<ui.terminal.PaneAction> = []
     let start_ns = std.sys.Clock.now()
     apply_pane_style(mut pane, cfg, mono_face, bold_face, metrics, start_ns, mut actions)
     if show_splash {
-        let banner = startup_banner(program)
+        let banner = startup_banner_with(program, cfg.gpu_cache)
         pane.feed(std.bytes.of_str(banner).view_of(), start_ns, mut actions)
     }
     let cur_w: f32 = win_w
     let cur_h: f32 = win_h
+    let cur_font_size: f32 = cfg.font_size
+    let base_font_size: f32 = cfg.font_size
+    let cur_cfg = cfg
     let px: f32 = 0.0
     let py: f32 = 0.0
+    let pointer_down: bool = false
     let cur_grid = grid
     let running: bool = true
     let dirty: bool = true
 
     while running && win.is_open() && !session.is_eof() {
         let now_ns = std.sys.Clock.now()
-        let count = win.poll(16u64, mut ev_buf.items.slice_mut(0u64, ev_buf.len()))
+        let wait_ms: u64 = match pane.next_tick_deadline_ns(now_ns) {
+            .Some(dl) => {
+                if dl <= now_ns {
+                    1u64
+                } else {
+                    let ms = (dl - now_ns) / 1000000u64
+                    if ms < 1u64 { 1u64 } else if ms > 50u64 { 50u64 } else { ms }
+                }
+            }
+            .None => 50u64
+        }
+        let count = win.poll(wait_ms, mut ev_buf.items.slice_mut(0u64, ev_buf.len()))
         for i in 0u64..count {
             let ev = ev_buf[i]
             if ev.kind == ui.engine.EV_QUIT {
                 running = false
                 break
             }
-            if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+            if ev.kind == ui.engine.EV_DOWN {
+                pointer_down = true
+                px = ev.a.to_f32() / 16.0
+                py = ev.b.to_f32() / 16.0
+            } else if ev.kind == ui.engine.EV_UP {
+                pointer_down = false
+                px = ev.a.to_f32() / 16.0
+                py = ev.b.to_f32() / 16.0
+            } else if ev.kind == ui.engine.EV_MOVE {
                 px = ev.a.to_f32() / 16.0
                 py = ev.b.to_f32() / 16.0
             }
@@ -231,12 +384,15 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
                 cur_w = ev.a.to_f32() / 16.0
                 cur_h = ev.b.to_f32() / 16.0
                 if cur_w > 0.0 && cur_h > 0.0 {
-                    cur_grid = initial_grid(cur_w, cur_h, metrics)
-                    scene = ui.Scene.new(cur_w, cur_h)
-                    session.resize(cur_grid, .None) catch {
-                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                    let next_grid = initial_grid(cur_w, cur_h, metrics)
+                    if next_grid.rows != cur_grid.rows || next_grid.cols != cur_grid.cols {
+                        cur_grid = next_grid
+                        scene = ui.Scene.new(cur_w, cur_h)
+                        session.resize(cur_grid, .None) catch {
+                            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                        }
+                        dirty = true
                     }
-                    dirty = true
                 }
             }
             if ev.kind == ui.engine.EV_KEY {
@@ -247,14 +403,44 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
                     let (rm, rb) = load_mono_faces(mut win, rcfg.font)
                     mono_face = rm
                     bold_face = rb
-                    metrics = measure_mono_metrics(win, rcfg.font_size, mono_face, rcfg.pad_x, rcfg.pad_y)
+                    cur_font_size = rcfg.font_size
+                    base_font_size = rcfg.font_size
+                    metrics = measure_mono_metrics(win, cur_font_size, mono_face, rcfg.pad_x, rcfg.pad_y)
+                    let rmkey = "${rcfg.font}:${cur_font_size}:${rcfg.pad_x}:${rcfg.pad_y}"
+                    write_metrics_cache(home_dir, rmkey, metrics)
                     apply_pane_style(mut pane, rcfg, mono_face, bold_face, metrics, now_ns, mut actions)
+                    cur_cfg = rcfg
                     cur_grid = initial_grid(cur_w, cur_h, metrics)
                     session.resize(cur_grid, .None) catch {
                         std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
                     }
                     dirty = true
                     continue
+                }
+                if kmods.ctrl && !kmods.alt && !kmods.super_key {
+                    let zoom_size: Option<f32> = if ev.a == 61i32 || ev.a == 43i32 {
+                        let s = cur_font_size + 1.0
+                        .Some(if s > 48.0 { 48.0 } else { s })
+                    } else if ev.a == 45i32 || ev.a == 95i32 {
+                        let s = cur_font_size - 1.0
+                        .Some(if s < 6.0 { 6.0 } else { s })
+                    } else if ev.a == 48i32 && !kmods.shift {
+                        .Some(base_font_size)
+                    } else {
+                        .None
+                    }
+                    if zoom_size is .Some(next_sz) && next_sz != cur_font_size {
+                        cur_font_size = next_sz
+                        cur_cfg.font_size = cur_font_size
+                        metrics = measure_mono_metrics(win, cur_font_size, mono_face, cur_cfg.pad_x, cur_cfg.pad_y)
+                        pane.set_metrics(metrics, cur_font_size)
+                        cur_grid = initial_grid(cur_w, cur_h, metrics)
+                        session.resize(cur_grid, .None) catch {
+                            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                        }
+                        dirty = true
+                        continue
+                    }
                 }
             }
             let ime_text = if ev.kind == ui.engine.EV_COMMIT {
@@ -267,13 +453,16 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
             let ctx = ui.terminal.InputContext {}
             if ui.terminal.translate_host_event(ev, metrics, cur_grid, px, py, ctx, ime_text, mut tracker) is .Some(inp) {
                 pane.handle_input(inp, now_ns, mut actions)
-                dirty = true
+                if ev.kind != ui.engine.EV_MOVE || pointer_down {
+                    dirty = true
+                }
             }
         }
 
-        // Drain PTY output
+        // Drain PTY output with an 8 ms burst budget so heavy output coalesces into fewer frames.
+        let drain_start = std.sys.Clock.now()
         loop (reads: u64 = 0u64) {
-            if reads >= 8u64 {
+            if reads >= 256u64 || (reads > 0u64 && std.sys.Clock.now() - drain_start >= 8000000u64) {
                 break
             }
             pty_buf.clear()
@@ -328,7 +517,7 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh } {
         run_shell()
     }
 }

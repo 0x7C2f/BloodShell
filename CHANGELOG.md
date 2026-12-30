@@ -2,10 +2,6 @@
 
 Notable changes to BloodShell.
 
-## Unreleased (2026-12-29)
-
-- Add font size, padding, cursor, color, splash, hot reload, and icon support ([`394bfc2`](https://github.com/0x7C2f/bloodshell/commit/394bfc2))
-
 ## v0.1.0 (2026-12-29)
 
 - Read GPU from sysfs/pci.ids instead of spawning subprocesses ([`2624180`](https://github.com/0x7C2f/bloodshell/commit/2624180))
@@ -14,7 +10,9 @@ Notable changes to BloodShell.
 - Register custom mono font in ui.FACE_USER for Nerd Font icons ([`deff56a`](https://github.com/0x7C2f/bloodshell/commit/deff56a))
 - Measure actual mono font cell metrics to eliminate cursor gap ([`572b5ff`](https://github.com/0x7C2f/bloodshell/commit/572b5ff))
 - Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize ([`e4df47a`](https://github.com/0x7C2f/bloodshell/commit/e4df47a))
+- Add MIT LICENSE, SECURITY.md, and pin Blood toolchain 0.0.26 ([`f5877d9`](https://github.com/0x7C2f/bloodshell/commit/f5877d9))
 - Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start ([`6fcf27f`](https://github.com/0x7C2f/bloodshell/commit/6fcf27f))
 - Add native side-by-side system info splash on startup ([`965048b`](https://github.com/0x7C2f/bloodshell/commit/965048b))
 - Set custom Blood palette as the default terminal theme ([`4b94d6d`](https://github.com/0x7C2f/bloodshell/commit/4b94d6d))
 - Show crimson ASCII logo on interactive startup ([`5264445`](https://github.com/0x7C2f/bloodshell/commit/5264445))
+- Initial release: BloodShell (bs) v0.1.0 ([`07c9b50`](https://github.com/0x7C2f/bloodshell/commit/07c9b50))

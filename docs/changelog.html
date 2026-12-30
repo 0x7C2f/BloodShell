@@ -148,11 +148,6 @@
       padding: 2px 8px;
       font-weight: 600;
     }
-    .rel-tag.unreleased {
-      color: var(--text);
-      background: rgba(255, 255, 255, 0.06);
-      border-color: var(--border);
-    }
     .rel-date { color: var(--muted); }
     .rel-count { margin-left: auto; color: var(--subtle); font-size: 0.72rem; }
 
@@ -249,7 +244,6 @@
       <a href="./">Overview</a>
       <a href="wiki.html">Wiki</a>
       <a href="changelog.html" class="active">Changelog</a>
-      <a href="https://github.com/0x7C2f/bloodshell/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/0x7C2f/bloodshell" target="_blank" rel="noopener">GitHub</a>
     </nav>
     <div class="topbar-right"><span class="dot"></span>Blood Theme · v0.1.0</div>
@@ -270,7 +264,7 @@
   </main>
 
   <script>
-    const SECTIONS = [{"version": "Unreleased", "date": "2026-12-29", "items": [{"subject": "Add font size, padding, cursor, color, splash, hot reload, and icon support", "sha": "394bfc2", "date": "2026-12-29"}]}, {"version": "v0.1.0", "date": "2026-12-29", "items": [{"subject": "Read GPU from sysfs/pci.ids instead of spawning subprocesses", "sha": "2624180", "date": "2026-12-29"}, {"subject": "Harden install.sh with prereq, arch, sudo, and PATH checks", "sha": "b5cfe1b", "date": "2026-12-29"}, {"subject": "Assign Nerd Font to bold, italic, and bold_italic pane faces", "sha": "c89bad3", "date": "2026-12-29"}, {"subject": "Register custom mono font in ui.FACE_USER for Nerd Font icons", "sha": "deff56a", "date": "2026-12-29"}, {"subject": "Measure actual mono font cell metrics to eliminate cursor gap", "sha": "572b5ff", "date": "2026-12-29"}, {"subject": "Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize", "sha": "e4df47a", "date": "2026-12-29"}, {"subject": "Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start", "sha": "6fcf27f", "date": "2026-12-29"}, {"subject": "Add native side-by-side system info splash on startup", "sha": "965048b", "date": "2026-12-29"}, {"subject": "Set custom Blood palette as the default terminal theme", "sha": "4b94d6d", "date": "2026-12-29"}, {"subject": "Show crimson ASCII logo on interactive startup", "sha": "5264445", "date": "2026-12-29"}]}];
+    const SECTIONS = [{"version": "v0.1.0", "date": "2026-12-29", "items": [{"subject": "Read GPU from sysfs/pci.ids instead of spawning subprocesses", "sha": "2624180", "date": "2026-12-29"}, {"subject": "Harden install.sh with prereq, arch, sudo, and PATH checks", "sha": "b5cfe1b", "date": "2026-12-29"}, {"subject": "Assign Nerd Font to bold, italic, and bold_italic pane faces", "sha": "c89bad3", "date": "2026-12-29"}, {"subject": "Register custom mono font in ui.FACE_USER for Nerd Font icons", "sha": "deff56a", "date": "2026-12-29"}, {"subject": "Measure actual mono font cell metrics to eliminate cursor gap", "sha": "572b5ff", "date": "2026-12-29"}, {"subject": "Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize", "sha": "e4df47a", "date": "2026-12-29"}, {"subject": "Add MIT LICENSE, SECURITY.md, and pin Blood toolchain 0.0.26", "sha": "f5877d9", "date": "2026-12-29"}, {"subject": "Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start", "sha": "6fcf27f", "date": "2026-12-29"}, {"subject": "Add native side-by-side system info splash on startup", "sha": "965048b", "date": "2026-12-29"}, {"subject": "Set custom Blood palette as the default terminal theme", "sha": "4b94d6d", "date": "2026-12-29"}, {"subject": "Show crimson ASCII logo on interactive startup", "sha": "5264445", "date": "2026-12-29"}, {"subject": "Initial release: BloodShell (bs) v0.1.0", "sha": "07c9b50", "date": "2026-12-29"}]}];
     const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
     function getPage() {
@@ -299,12 +293,12 @@
       document.getElementById("rangeLabel").textContent =
         `${g.version} (${page} of ${totalPages})`;
 
-      const cls = g.version === "Unreleased" ? "rel-tag unreleased" : "rel-tag";
-      const rows = g.items.map(item =>
-        `<li><span class="cl-msg">${esc(item.subject)}</span>` +
-        `<span class="cl-meta"><span class="cl-date">${esc(item.date || g.date)}</span>` +
-        `<a class="cl-sha" href="https://github.com/0x7C2f/bloodshell/commit/${esc(item.sha)}" target="_blank" rel="noopener">${esc(item.sha)}</a></span></li>`
-      ).join("");
+      const cls = "rel-tag";
+      const rows = g.items.map(item => {
+        return `<li><span class="cl-msg">${esc(item.subject)}</span>` +
+          `<span class="cl-meta"><span class="cl-date">${esc(item.date || g.date)}</span>` +
+          `<a class="cl-sha" href="https://github.com/0x7C2f/bloodshell/commit/${esc(item.sha)}" target="_blank" rel="noopener">${esc(item.sha)}</a></span></li>`;
+      }).join("");
       document.getElementById("entries").innerHTML =
         `<section class="release"><div class="rel-head"><span class="${cls}">${esc(g.version)}</span><span class="rel-date">${esc(g.date)}</span><span class="rel-count">${g.items.length} ${g.items.length === 1 ? "change" : "changes"}</span></div><ul class="cl-list">${rows}</ul></section>`;
 

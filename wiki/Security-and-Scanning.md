@@ -18,7 +18,7 @@ Latest score on `2624180`: **`91/100 (A)`**
 
 BloodShell uses **zero** `std.sys.Process` subprocess calls (all startup splash data is read via `std.sys.Fs` and `std.sys.Env`). The remaining 7 medium findings are inherent to building a native GPU terminal emulator on Blood `v0.0.26`:
 
-- **`FFI_DEP` ×3 (`ui`, `ui.terminal`, `pty`)** - native Wayland/`wgpu-native` windowing, terminal rendering, and pseudo-terminal creation require `allow_ffi: true`.
+- **`FFI_DEP` ×3 (`ui`, `ui.terminal`, `pty`)** - native Wayland/Xorg/`wgpu-native` windowing, terminal rendering, and pseudo-terminal creation require `allow_ffi: true`.
 - **`LIBC_BYPASS` ×3 & `FFI_SELF`** - `ui.terminal.LocalSession` (backed by `pty.PtySys`) requires `std.os.Libc` to be declared in `package.blood` and provided by `main`.
 
 ## Reporting Vulnerabilities

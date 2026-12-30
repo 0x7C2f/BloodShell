@@ -3,7 +3,61 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.26"
     entry: "bloodshell.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: [
+            "bs_wl_open",
+            "bs_wl_close",
+            "bs_wl_wait_event",
+            "bs_wl_poll_key",
+            "bs_wl_poll_click",
+            "bs_wl_open_url",
+            "bs_sh_init",
+            "bs_sh_history_save",
+            "bs_sh_history_print",
+            "bs_sh_readline",
+            "bs_sh_reap",
+            "bs_sh_jobs_list",
+            "bs_sh_fg",
+            "bs_sh_bg",
+            "bs_sh_exec_pipeline",
+            "bs_sh_chdir",
+            "bs_sh_getcwd",
+            "bs_sh_setenv",
+            "bs_sh_unsetenv",
+            "bs_sh_is_tty",
+            "bs_wl_set_title",
+            "bs_wl_win_w",
+            "bs_wl_win_h",
+            "bs_wl_cell_w",
+            "bs_wl_cell_h",
+            "bs_wl_pad_x",
+            "bs_wl_pad_y",
+            "bs_wl_begin_frame",
+            "bs_wl_draw_cell",
+            "bs_wl_draw_cursor",
+            "bs_wl_end_frame",
+        ]
+        linux: Link {
+            c_sources: [
+                "native/bs_wl.c",
+                "native/bs_sh.c",
+            ]
+            include_dirs: [
+                "native",
+            ]
+            c_flags: [
+                "-std=c11",
+                "-I/usr/include/freetype2",
+            ]
+            libs: [
+                "wayland-client",
+                "xkbcommon",
+                "freetype",
+                "fontconfig",
+                "m",
+            ]
+        }
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }

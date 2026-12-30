@@ -10,7 +10,7 @@ A minimal native GPU terminal emulator written in [Blood](https://blood-lang.org
 
 ## Features
 
-- Native Wayland / Linux GPU rendering via `wgpu-native` v29
+- Native Wayland / Xorg (Linux) support: fast CPU `wl_shm` renderer on Wayland (default) with automatic X11 fallback and toggleable `wgpu-native` v29 GPU rendering (`gpu=true` / `--gpu`)
 - Non-blocking PTY spawning (`$SHELL` in `$HOME`, fallback `/bin/sh` in `/`)
 - Truecolor VT emulation, keyboard/mouse/IME input, clipboard copy/paste, window resize, and title updates
 - Nerd Font Mono fallback chain (`FiraCode Nerd Font Mono` → `Hack Nerd Font Mono` → `DejaVu Sans Mono`)

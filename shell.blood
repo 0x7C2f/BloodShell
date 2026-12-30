@@ -1,0 +1,713 @@
+namespace bloodshell
+
+extern service BsSh {
+    fn init() = "bs_sh_init"
+    fn history_save() = "bs_sh_history_save"
+    fn history_print() = "bs_sh_history_print"
+    fn readline(prompt: std.ffi.CStr, mut out: [u8], cap: i32) -> i32 = "bs_sh_readline"
+    fn reap() = "bs_sh_reap"
+    fn jobs_list() = "bs_sh_jobs_list"
+    fn fg(id: i32) -> i32 = "bs_sh_fg"
+    fn bg(id: i32) -> i32 = "bs_sh_bg"
+    fn exec_pipeline(spec: std.ffi.CStr, background: i32, display_cmd: std.ffi.CStr) -> i32 = "bs_sh_exec_pipeline"
+    fn chdir(path: std.ffi.CStr) -> i32 = "bs_sh_chdir"
+    fn getcwd(mut out: [u8], cap: i32) -> i32 = "bs_sh_getcwd"
+    fn setenv(k: std.ffi.CStr, v: std.ffi.CStr) -> i32 = "bs_sh_setenv"
+    fn unsetenv(k: std.ffi.CStr) -> i32 = "bs_sh_unsetenv"
+    fn is_tty() -> i32 = "bs_sh_is_tty"
+}
+
+pub struct ShState {
+    last_status: i32
+    should_exit: bool
+    exit_code: u8
+    aliases: Map<str, str>
+    vars: Map<str, str>
+}
+
+priv fn sh_new_state() -> ShState {
+    ShState {
+        last_status: 0i32,
+        should_exit: false,
+        exit_code: 0u8,
+        aliases: Map.new(),
+        vars: Map.new(),
+    }
+}
+
+priv fn is_var_char(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn sh_lookup_var(st: ShState, name: str) -> str needs { std.sys.Env } {
+    if name == "?" {
+        return "${st.last_status}"
+    }
+    if st.vars.lookup(name) is .Some(v) {
+        return v
+    }
+    std.sys.Env.var(name) ?? ""
+}
+
+pub fn sh_expand_vars(s: str, st: ShState) -> str needs { std.sys.Env } {
+    let out = ""
+    let i: u64 = 0u64
+    let home = std.sys.Env.var("HOME") ?? ""
+    if s == "~" && !home.is_empty() {
+        return home
+    }
+    if s.starts_with("~/") && !home.is_empty() {
+        return std.path.join(home, s[2u64..s.len()].clone())
+    }
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 36u8 && i + 1u64 < s.len() {
+            let nxt = s.byte(i + 1u64)
+            if nxt == 63u8 {
+                out.push("${st.last_status}")
+                i += 2u64
+                continue
+            }
+            if nxt == 123u8 {
+                let j = i + 2u64
+                while j < s.len() && s.byte(j) != 125u8 {
+                    j += 1u64
+                }
+                if j < s.len() {
+                    let name = s[(i + 2u64)..j].clone()
+                    out.push(sh_lookup_var(st, name))
+                    i = j + 1u64
+                    continue
+                }
+            }
+            if is_var_char(nxt) {
+                let j = i + 1u64
+                while j < s.len() && is_var_char(s.byte(j)) {
+                    j += 1u64
+                }
+                let name = s[(i + 1u64)..j].clone()
+                out.push(sh_lookup_var(st, name))
+                i = j
+                continue
+            }
+        }
+        let d = std.text.decode_char(s, i)
+        out.push(s[i..(i + d.len)].clone())
+        i += d.len
+    }
+    out
+}
+
+pub fn sh_tokenize(line: str, st: ShState) -> Vec<str> needs { std.sys.Env } {
+    let toks: Vec<str> = []
+    let i: u64 = 0u64
+    let cur = ""
+    let has_cur: bool = false
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 35u8 && !has_cur {
+            // Comment to end of line
+            break
+        }
+        if b == 32u8 || b == 9u8 {
+            if has_cur {
+                toks.push(cur.clone())
+                cur = ""
+                has_cur = false
+            }
+            i += 1u64
+            continue
+        }
+        if b == 59u8 { // ;
+            if has_cur { toks.push(cur.clone()); cur = ""; has_cur = false }
+            toks.push("\x02;")
+            i += 1u64
+            continue
+        }
+        if b == 124u8 { // | or ||
+            if has_cur { toks.push(cur.clone()); cur = ""; has_cur = false }
+            if i + 1u64 < line.len() && line.byte(i + 1u64) == 124u8 {
+                toks.push("\x02||")
+                i += 2u64
+            } else {
+                toks.push("\x02|")
+                i += 1u64
+            }
+            continue
+        }
+        if b == 38u8 { // & or &&
+            if has_cur { toks.push(cur.clone()); cur = ""; has_cur = false }
+            if i + 1u64 < line.len() && line.byte(i + 1u64) == 38u8 {
+                toks.push("\x02&&")
+                i += 2u64
+            } else {
+                toks.push("\x02&")
+                i += 1u64
+            }
+            continue
+        }
+        if b == 62u8 { // > or >>
+            if has_cur { toks.push(cur.clone()); cur = ""; has_cur = false }
+            if i + 1u64 < line.len() && line.byte(i + 1u64) == 62u8 {
+                toks.push("\x02>>")
+                i += 2u64
+            } else {
+                toks.push("\x02>")
+                i += 1u64
+            }
+            continue
+        }
+        if b == 60u8 { // <
+            if has_cur { toks.push(cur.clone()); cur = ""; has_cur = false }
+            toks.push("\x02<")
+            i += 1u64
+            continue
+        }
+        if b == 39u8 { // single quote (literal)
+            has_cur = true
+            i += 1u64
+            let start = i
+            while i < line.len() && line.byte(i) != 39u8 {
+                i += 1u64
+            }
+            cur.push(line[start..i].clone())
+            if i < line.len() { i += 1u64 }
+            continue
+        }
+        if b == 34u8 { // double quote (expand vars)
+            has_cur = true
+            i += 1u64
+            let inner = ""
+            while i < line.len() && line.byte(i) != 34u8 {
+                if line.byte(i) == 92u8 && i + 1u64 < line.len() {
+                    let esc = line.byte(i + 1u64)
+                    if esc == 110u8 { // \n
+                        inner.push("\n")
+                        i += 2u64
+                    } else if esc == 116u8 { // \t
+                        inner.push("\t")
+                        i += 2u64
+                    } else if esc == 114u8 { // \r
+                        inner.push("\r")
+                        i += 2u64
+                    } else {
+                        let nd = std.text.decode_char(line, i + 1u64)
+                        inner.push(line[(i + 1u64)..(i + 1u64 + nd.len)].clone())
+                        i += 1u64 + nd.len
+                    }
+                } else {
+                    let d = std.text.decode_char(line, i)
+                    inner.push(line[i..(i + d.len)].clone())
+                    i += d.len
+                }
+            }
+            if i < line.len() { i += 1u64 }
+            cur.push(sh_expand_vars(inner, st))
+            continue
+        }
+        if b == 92u8 && i + 1u64 < line.len() {
+            has_cur = true
+            let nd = std.text.decode_char(line, i + 1u64)
+            cur.push(line[(i + 1u64)..(i + 1u64 + nd.len)].clone())
+            i += 1u64 + nd.len
+            continue
+        }
+        has_cur = true
+        let start = i
+        while i < line.len() {
+            let cb = line.byte(i)
+            if cb == 32u8 || cb == 9u8 || cb == 59u8 || cb == 124u8 || cb == 38u8 || cb == 62u8 || cb == 60u8 || cb == 39u8 || cb == 34u8 || cb == 92u8 {
+                break
+            }
+            let d = std.text.decode_char(line, i)
+            i += d.len
+        }
+        cur.push(sh_expand_vars(line[start..i].clone(), st))
+    }
+    if has_cur {
+        toks.push(cur)
+    }
+    toks
+}
+
+priv fn sh_getcwd_str() -> str needs { BsSh } {
+    let buf = Vec.filled(1024u64, 0u8)
+    let n = BsSh.getcwd(mut buf.items.slice_mut(0u64, buf.len()), 1024i32)
+    if n <= 0i32 {
+        return "/"
+    }
+    std.text.from_utf8_slice(buf.view_of()[0u64..n.to_u64()]) catch {
+        std.Malformed { .. } => "/"
+    }
+}
+
+priv fn sh_prompt() -> str needs { BsSh, std.sys.Env } {
+    let cwd = sh_getcwd_str()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let shown = if !home.is_empty() && cwd == home {
+        "~"
+    } else if !home.is_empty() && cwd.starts_with("$home/") {
+        let tail = cwd[home.len()..cwd.len()].clone()
+        "~$tail"
+    } else {
+        cwd
+    }
+    let e = std.text.from_scalar(27u32)
+    "$e[1;38;2;220;38;38mλ$e[0m $e[38;2;161;161;170m$shown$e[0m "
+}
+
+priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if args.len() == 0u64 {
+        return 0i32
+    }
+    let cmd = args[0u64]
+    // Alias expansion (one level)
+    if st.aliases.lookup(cmd) is .Some(repl) {
+        let expanded = repl.clone()
+        for i in 1u64..args.len() {
+            expanded.push(" ")
+            expanded.push(args[i])
+        }
+        return sh_eval_line(expanded, mut st)
+    }
+
+    // Inline VAR=VAL assignment when no command follows
+    if args.len() == 1u64 && cmd.contains("=") && !cmd.starts_with("=") {
+        let eq_opt: Option<u64> = try { .Some(cmd.find("=")?) } catch { NotFound => .None }
+        if eq_opt is .Some(eq) {
+            let k = cmd[0u64..eq].clone()
+            let v = cmd[(eq + 1u64)..cmd.len()].clone()
+            st.vars.insert(k, v)
+            return 0i32
+        }
+    }
+
+    match cmd {
+        "true" => return 0i32
+        "false" => return 1i32
+        "pwd" => {
+            let cwd = sh_getcwd_str()
+            let _ = std.sys.Stdio.write_out("$cwd\n") catch { std.sys.IoError { .. } => {} }
+            return 0i32
+        }
+        "clear" => {
+            let e = std.text.from_scalar(27u32)
+            let _ = std.sys.Stdio.write_out("$e[2J$e[H") catch { std.sys.IoError { .. } => {} }
+            return 0i32
+        }
+        "echo" => {
+            let out = ""
+            let nl = true
+            let start: u64 = 1u64
+            if args.len() > 1u64 && args[1u64] == "-n" {
+                nl = false
+                start = 2u64
+            }
+            for i in start..args.len() {
+                if i > start { out.push(" ") }
+                out.push(args[i])
+            }
+            if nl { out.push("\n") }
+            let _ = std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => {} }
+            return 0i32
+        }
+        "cd" => {
+            let target = if args.len() > 1u64 {
+                args[1u64].clone()
+            } else {
+                std.sys.Env.var("HOME") ?? "/"
+            }
+            let rc = provide { std.mem.Arena } {
+                let ct = std.ffi.CStr.from_str(target) catch { std.Malformed { .. } => c"/" }
+                BsSh.chdir(ct)
+            }
+            if rc != 0i32 {
+                std.sys.Stdio.eprintln("bsh: cd: $target: No such file or directory")
+                return 1i32
+            }
+            let new_cwd = sh_getcwd_str()
+            let _ = provide { std.mem.Arena } {
+                let cp = std.ffi.CStr.from_str(new_cwd) catch { std.Malformed { .. } => c"/" }
+                BsSh.setenv(c"PWD", cp)
+            }
+            return 0i32
+        }
+        "export" => {
+            for i in 1u64..args.len() {
+                let a = args[i]
+                let eq_opt: Option<u64> = try { .Some(a.find("=")?) } catch { NotFound => .None }
+                if eq_opt is .Some(eq) {
+                    let k = a[0u64..eq].clone()
+                    let v = a[(eq + 1u64)..a.len()].clone()
+                    st.vars.insert(k.clone(), v.clone())
+                    let _ = provide { std.mem.Arena } {
+                        let ck = std.ffi.CStr.from_str(k) catch { std.Malformed { .. } => c"" }
+                        let cv = std.ffi.CStr.from_str(v) catch { std.Malformed { .. } => c"" }
+                        BsSh.setenv(ck, cv)
+                    }
+                } else if st.vars.lookup(a) is .Some(v) {
+                    let _ = provide { std.mem.Arena } {
+                        let ck = std.ffi.CStr.from_str(a) catch { std.Malformed { .. } => c"" }
+                        let cv = std.ffi.CStr.from_str(v) catch { std.Malformed { .. } => c"" }
+                        BsSh.setenv(ck, cv)
+                    }
+                }
+            }
+            return 0i32
+        }
+        "unset" => {
+            for i in 1u64..args.len() {
+                let k = args[i]
+                let _ = st.vars.remove(k)
+                let _ = provide { std.mem.Arena } {
+                    let ck = std.ffi.CStr.from_str(k) catch { std.Malformed { .. } => c"" }
+                    BsSh.unsetenv(ck)
+                }
+            }
+            return 0i32
+        }
+        "alias" => {
+            if args.len() == 1u64 {
+                let keys = st.aliases.keys_view()
+                for i in 0u64..keys.len() {
+                    let k = keys[i]
+                    if st.aliases.lookup(k) is .Some(v) {
+                        let _ = std.sys.Stdio.write_out("alias $k='$v'\n") catch { std.sys.IoError { .. } => {} }
+                    }
+                }
+                return 0i32
+            }
+            for i in 1u64..args.len() {
+                let a = args[i]
+                let eq_opt: Option<u64> = try { .Some(a.find("=")?) } catch { NotFound => .None }
+                if eq_opt is .Some(eq) {
+                    let k = a[0u64..eq].clone()
+                    let v = a[(eq + 1u64)..a.len()].clone()
+                    st.aliases.insert(k, v)
+                }
+            }
+            return 0i32
+        }
+        "unalias" => {
+            for i in 1u64..args.len() {
+                let _ = st.aliases.remove(args[i])
+            }
+            return 0i32
+        }
+        "source" | "." => {
+            if args.len() < 2u64 {
+                return 1i32
+            }
+            sh_source_file(args[1u64], mut st)
+            return st.last_status
+        }
+        "history" => {
+            BsSh.history_print()
+            return 0i32
+        }
+        "jobs" => {
+            BsSh.jobs_list()
+            return 0i32
+        }
+        "fg" => {
+            let id: i32 = if args.len() > 1u64 {
+                (std.num.parse_i64(args[1u64]) catch { _ => 0i64 }).to_i32()
+            } else { 0i32 }
+            return BsSh.fg(id)
+        }
+        "bg" => {
+            let id: i32 = if args.len() > 1u64 {
+                (std.num.parse_i64(args[1u64]) catch { _ => 0i64 }).to_i32()
+            } else { 0i32 }
+            return BsSh.bg(id)
+        }
+        "exit" => {
+            let code: u8 = if args.len() > 1u64 {
+                (std.num.parse_i64(args[1u64]) catch { _ => 0i64 }).to_u8()
+            } else {
+                st.last_status.to_u8()
+            }
+            st.should_exit = true
+            st.exit_code = code
+            return code.to_i32()
+        }
+        "help" => {
+            let msg = "BloodShell built-in shell (bs --shell)\nBuiltins: cd pwd echo export unset alias unalias source history jobs fg bg clear true false exit help\nControl:  if/then/elif/else/fi  for/in/do/done  while/do/done  |  >  >>  <  &&  ||  ;  &\n"
+            let _ = std.sys.Stdio.write_out(msg) catch { std.sys.IoError { .. } => {} }
+            return 0i32
+        }
+        _ => {}
+    }
+
+    let spec = ""
+    for i in 0u64..args.len() {
+        if i > 0u64 { spec.push("\x1f") }
+        spec.push(args[i])
+    }
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(spec) catch { std.Malformed { .. } => c"" }
+        let cd = std.ffi.CStr.from_str(raw_cmd) catch { std.Malformed { .. } => c"" }
+        BsSh.exec_pipeline(cs, 0i32, cd)
+    }
+}
+
+priv fn sh_exec_pipe_tokens(toks: [str], background: bool, mut st: ShState, raw_cmd: str) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let has_pipe = false
+    let has_redir = false
+    for i in 0u64..toks.len() {
+        let t = toks[i]
+        if t == "\x02|" { has_pipe = true }
+        if t == "\x02>" || t == "\x02>>" || t == "\x02<" { has_redir = true }
+    }
+    if !has_pipe && !has_redir && !background {
+        return sh_exec_simple(toks, mut st, raw_cmd)
+    }
+
+    let spec = ""
+    let first_arg = true
+    let i: u64 = 0u64
+    while i < toks.len() {
+        let t = toks[i]
+        if t == "\x02|" {
+            spec.push("\x1e")
+            first_arg = true
+            i += 1u64
+            continue
+        }
+        if (t == "\x02>" || t == "\x02>>" || t == "\x02<") && i + 1u64 < toks.len() {
+            if !first_arg { spec.push("\x1f") }
+            let marker = if t == "\x02>>" { "\x01>>" } else if t == "\x02>" { "\x01>" } else { "\x01<" }
+            spec.push(marker)
+            spec.push(toks[i + 1u64])
+            first_arg = false
+            i += 2u64
+            continue
+        }
+        if !first_arg { spec.push("\x1f") }
+        spec.push(t)
+        first_arg = false
+        i += 1u64
+    }
+    let bg_flag: i32 = if background { 1i32 } else { 0i32 }
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(spec) catch { std.Malformed { .. } => c"" }
+        let cd = std.ffi.CStr.from_str(raw_cmd) catch { std.Malformed { .. } => c"" }
+        BsSh.exec_pipeline(cs, bg_flag, cd)
+    }
+}
+
+priv fn sh_eval_if(line: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    // Handles single-line: if <cond>; then <body> [else <alt>] fi
+    let trimmed = line.trim()
+    let body = if trimmed.starts_with("if ") { trimmed[3u64..trimmed.len()].clone() } else { return 1i32 }
+    if body.ends_with(" fi") {
+        body = body[0u64..(body.len() - 3u64)].trim()
+    } else if body.ends_with(";fi") {
+        body = body[0u64..(body.len() - 3u64)].trim()
+    }
+    let then_idx = body.find("; then ") catch { NotFound => body.find(";then ") catch { NotFound => return 1i32 } }
+    let cond = body[0u64..then_idx].trim()
+    let rest = body[(then_idx + 7u64)..body.len()].trim()
+    let cond_rc = sh_eval_line(cond, mut st)
+    let else_opt: Option<u64> = try { .Some(rest.find("; else ")?) } catch { NotFound => .None }
+    if else_opt is .Some(ei) {
+        let t_part = rest[0u64..ei].trim()
+        let e_part = rest[(ei + 7u64)..rest.len()].trim()
+        return if cond_rc == 0i32 { sh_eval_line(t_part, mut st) } else { sh_eval_line(e_part, mut st) }
+    }
+    if cond_rc == 0i32 { sh_eval_line(rest, mut st) } else { 0i32 }
+}
+
+priv fn sh_eval_for(line: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    // Handles single-line: for <var> in <items...>; do <body> done
+    let trimmed = line.trim()
+    if !trimmed.starts_with("for ") { return 1i32 }
+    let rest = trimmed[4u64..trimmed.len()].clone()
+    if rest.ends_with(" done") { rest = rest[0u64..(rest.len() - 5u64)].trim() }
+    let in_idx = rest.find(" in ") catch { NotFound => return 1i32 }
+    let vname = rest[0u64..in_idx].trim()
+    let after_in = rest[(in_idx + 4u64)..rest.len()].clone()
+    let do_idx = after_in.find("; do ") catch { NotFound => return 1i32 }
+    let items_str = after_in[0u64..do_idx].trim()
+    let body = after_in[(do_idx + 5u64)..after_in.len()].trim()
+    let items = sh_tokenize(items_str, st)
+    let rc: i32 = 0i32
+    for i in 0u64..items.len() {
+        st.vars.insert(vname.clone(), items[i].clone())
+        rc = sh_eval_line(body, mut st)
+        if st.should_exit { break }
+    }
+    rc
+}
+
+priv fn sh_eval_while(line: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    // Handles single-line: while <cond>; do <body> done
+    let trimmed = line.trim()
+    if !trimmed.starts_with("while ") { return 1i32 }
+    let rest = trimmed[6u64..trimmed.len()].clone()
+    if rest.ends_with(" done") { rest = rest[0u64..(rest.len() - 5u64)].trim() }
+    let do_idx = rest.find("; do ") catch { NotFound => return 1i32 }
+    let cond = rest[0u64..do_idx].trim()
+    let body = rest[(do_idx + 5u64)..rest.len()].trim()
+    let rc: i32 = 0i32
+    let guard: u64 = 0u64
+    while guard < 10000u64 && sh_eval_line(cond, mut st) == 0i32 {
+        rc = sh_eval_line(body, mut st)
+        if st.should_exit { break }
+        guard += 1u64
+    }
+    rc
+}
+
+pub fn sh_eval_line(line: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || trimmed.starts_with("#") {
+        return st.last_status
+    }
+    if trimmed.starts_with("if ") {
+        let rc = sh_eval_if(trimmed, mut st)
+        st.last_status = rc
+        return rc
+    }
+    if trimmed.starts_with("for ") {
+        let rc = sh_eval_for(trimmed, mut st)
+        st.last_status = rc
+        return rc
+    }
+    if trimmed.starts_with("while ") {
+        let rc = sh_eval_while(trimmed, mut st)
+        st.last_status = rc
+        return rc
+    }
+
+    // Split raw line on unquoted ;, &&, || so each segment expands $? freshly
+    let raw_segs: Vec<str> = []
+    let ops: Vec<str> = []
+    let start: u64 = 0u64
+    let idx: u64 = 0u64
+    let in_sq = false
+    let in_dq = false
+    while idx < trimmed.len() {
+        let b = trimmed.byte(idx)
+        if b == 92u8 && !in_sq && idx + 1u64 < trimmed.len() {
+            idx += 2u64
+            continue
+        }
+        if b == 39u8 && !in_dq { in_sq = !in_sq; idx += 1u64; continue }
+        if b == 34u8 && !in_sq { in_dq = !in_dq; idx += 1u64; continue }
+        if !in_sq && !in_dq {
+            if b == 59u8 {
+                raw_segs.push(trimmed[start..idx].trim())
+                ops.push("\x02;")
+                idx += 1u64
+                start = idx
+                continue
+            }
+            if b == 38u8 && idx + 1u64 < trimmed.len() && trimmed.byte(idx + 1u64) == 38u8 {
+                raw_segs.push(trimmed[start..idx].trim())
+                ops.push("\x02&&")
+                idx += 2u64
+                start = idx
+                continue
+            }
+            if b == 124u8 && idx + 1u64 < trimmed.len() && trimmed.byte(idx + 1u64) == 124u8 {
+                raw_segs.push(trimmed[start..idx].trim())
+                ops.push("\x02||")
+                idx += 2u64
+                start = idx
+                continue
+            }
+        }
+        idx += 1u64
+    }
+    raw_segs.push(trimmed[start..trimmed.len()].trim())
+
+    let prev_op = ""
+    let rc = st.last_status
+    for i in 0u64..raw_segs.len() {
+        let op_now = if i < ops.len() { ops[i].clone() } else { "" }
+        let run_seg = prev_op == "" || prev_op == "\x02;" || (prev_op == "\x02&&" && rc == 0i32) || (prev_op == "\x02||" && rc != 0i32)
+        if run_seg && !raw_segs[i].is_empty() {
+            let toks = sh_tokenize(raw_segs[i], st)
+            if toks.len() > 0u64 {
+                let bg = false
+                if toks[toks.len() - 1u64] == "\x02&" {
+                    bg = true
+                    let _ = toks.pop() catch { NotFound => "" }
+                }
+                if toks.len() > 0u64 {
+                    rc = sh_exec_pipe_tokens(toks.view_of(), bg, mut st, raw_segs[i])
+                    st.last_status = rc
+                }
+            }
+        }
+        prev_op = op_now
+        if st.should_exit { break }
+    }
+    rc
+}
+
+priv fn sh_source_file(path: str, mut st: ShState) needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
+        return
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return
+        std.Malformed { .. } => return
+    }
+    for raw in text.lines() {
+        let _ = sh_eval_line(raw, mut st)
+        if st.should_exit { break }
+    }
+}
+
+pub fn run_builtin_shell(exec_cmd: str) -> u8 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let st = sh_new_state()
+    if !exec_cmd.is_empty() {
+        let rc = sh_eval_line(exec_cmd, mut st)
+        return if st.should_exit { st.exit_code } else { rc.to_u8() }
+    }
+
+    BsSh.init()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        sh_source_file(std.path.join(home, ".bshrc"), mut st)
+    }
+
+    let line_buf = Vec.filled(4096u64, 0u8)
+    while !st.should_exit {
+        BsSh.reap()
+        let prompt = if BsSh.is_tty() != 0i32 { sh_prompt() } else { "" }
+        let n = provide { std.mem.Arena } {
+            let cp = std.ffi.CStr.from_str(prompt) catch { std.Malformed { .. } => c"> " }
+            BsSh.readline(cp, mut line_buf.items.slice_mut(0u64, line_buf.len()), 4096i32)
+        }
+        if n == -1i32 {
+            break
+        }
+        if n == -2i32 {
+            st.last_status = 130i32
+            continue
+        }
+        if n > 0i32 {
+            let line = std.text.from_utf8_slice(line_buf.view_of()[0u64..n.to_u64()]) catch {
+                std.Malformed { .. } => continue
+            }
+            let _ = sh_eval_line(line, mut st)
+        }
+    }
+    BsSh.history_save()
+    st.exit_code
+}
+
+test "sh_tokenize handles quotes and operators" {
+    provide { std.sys.Host } {
+        let st = sh_new_state()
+        let t = sh_tokenize("echo 'hello world' | grep hello && ls -la", st)
+        assert t.len() == 8u64
+        assert t[0u64] == "echo"
+        assert t[1u64] == "hello world"
+        assert t[2u64] == "\x02|"
+        assert t[5u64] == "\x02&&"
+    }
+}

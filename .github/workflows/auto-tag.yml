@@ -1,0 +1,101 @@
+name: Auto Tag
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "main.blood"
+      - "config.blood"
+      - "theme.blood"
+      - "splash.blood"
+      - "shm_backend.blood"
+      - "native/bs_wl.c"
+      - "package.blood"
+      - "package.lock"
+      - "install.sh"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semver bump level"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Compute and push next version tag
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_BUMP: ${{ github.event.inputs.bump }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          existing = git("tag", "--points-at", "HEAD")
+          if any(re.match(r"^v\d+\.\d+\.\d+$", t) for t in existing.splitlines()):
+              print(f"HEAD already tagged: {existing}")
+              sys.exit(0)
+
+          tags = [
+              t for t in git("tag", "--sort=version:refname").splitlines()
+              if re.match(r"^v\d+\.\d+\.\d+$", t)
+          ]
+          latest = tags[-1] if tags else "v0.1.0"
+          major, minor, patch = [int(x) for x in latest[1:].split(".")]
+
+          bump = os.environ.get("DISPATCH_BUMP", "").strip()
+          if not bump:
+              msg = git("log", "-1", "--pretty=%s")
+              if re.search(r"(^BREAKING|!:|^\s*major:)", msg, re.I):
+                  bump = "major"
+              elif re.search(r"(^feat(\(.+\))?:|^\s*minor:)", msg, re.I):
+                  bump = "minor"
+              else:
+                  bump = "patch"
+
+          if bump == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif bump == "minor":
+              minor, patch = minor + 1, 0
+          else:
+              patch += 1
+
+          new_tag = f"v{major}.{minor}.{patch}"
+          print(f"Bumping {latest} -> {new_tag} ({bump})")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={new_tag}\n")
+          PY
+
+      - name: Push tag and trigger changelog and release workflows
+        if: steps.bump.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push origin "$NEW_TAG"
+          gh workflow run changelog.yml --ref main
+          gh workflow run release.yml --ref "$NEW_TAG"

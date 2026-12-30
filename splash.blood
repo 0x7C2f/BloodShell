@@ -189,30 +189,45 @@ pub fn lookup_pci_name(vendor: str, device: str, pci_ids: str) -> str {
     vendor_name
 }
 
-priv fn read_gpu_summary() -> str needs { std.sys.Fs } {
-    let pci_ids = {
-        let a = read_file_trimmed("/usr/share/hwdata/pci.ids")
-        if !a.is_empty() { a } else { read_file_trimmed("/usr/share/misc/pci.ids") }
-    }
+priv fn read_gpu_summary(use_gpu_cache: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cache_path = if use_gpu_cache && !home.is_empty() { std.path.join(std.path.join(home, ".bs"), "gpu.cache") } else { "" }
+    let cached = if !cache_path.is_empty() { read_file_trimmed(cache_path) } else { "" }
     for idx in 0u64..4u64 {
         let uevent = read_file_trimmed("/sys/class/drm/card$idx/device/uevent")
         if uevent.is_empty() {
             continue
         }
         if parse_pci_id(uevent) is .Some((vendor, device)) {
-            if !pci_ids.is_empty() {
-                let name = lookup_pci_name(vendor, device, pci_ids)
-                if !name.is_empty() {
-                    return name
+            let key = "$vendor:$device"
+            if !cached.is_empty() && cached.starts_with("$key=") {
+                return cached[(key.len() + 1u64)..cached.len()].trim()
+            }
+            let pci_ids = {
+                let a = read_file_trimmed("/usr/share/hwdata/pci.ids")
+                if !a.is_empty() { a } else { read_file_trimmed("/usr/share/misc/pci.ids") }
+            }
+            let name = if !pci_ids.is_empty() {
+                let found = lookup_pci_name(vendor, device, pci_ids)
+                if !found.is_empty() { found } else { key.clone() }
+            } else {
+                key.clone()
+            }
+            if !cache_path.is_empty() {
+                let _ = std.sys.Fs.make_dir_all(std.path.join(home, ".bs")) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to create ~/.bs cache dir")
+                }
+                let _ = std.sys.write_text(cache_path, "$key=$name\n") catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to write gpu cache")
                 }
             }
-            return "$vendor:$device"
+            return name
         }
     }
     ""
 }
 
-priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+priv fn info_lines(shell_bin: str, use_gpu_cache: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let e = std.text.from_scalar(27u32)
     let r = "$e[1;38;2;220;38;38m"
     let d = "$e[38;2;113;113;122m"
@@ -224,7 +239,7 @@ priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env }
     let host = read_file_trimmed("/etc/hostname")
     let host_label = if host.is_empty() { "linux" } else { host }
     let cpu = parse_cpu_summary(read_file_trimmed("/proc/cpuinfo"))
-    let gpu = read_gpu_summary()
+    let gpu = read_gpu_summary(use_gpu_cache)
     let mem = parse_mem_summary(read_file_trimmed("/proc/meminfo"))
     let os = parse_os_name(read_file_trimmed("/etc/os-release"))
     let kernel = parse_kernel_summary(read_file_trimmed("/proc/version"))
@@ -262,14 +277,14 @@ priv fn info_lines(shell_bin: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env }
     out
 }
 
-pub fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn startup_banner_with(shell_bin: str, use_gpu_cache: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let e = std.text.from_scalar(27u32)
     let r1 = "$e[38;2;239;68;68m"
     let r2 = "$e[38;2;220;38;38m"
     let r3 = "$e[38;2;185;28;28m"
     let rst = "$e[0m"
     let logo = logo_lines()
-    let info = info_lines(shell_bin)
+    let info = info_lines(shell_bin, use_gpu_cache)
     let rows = if logo.len() > info.len() { logo.len() } else { info.len() }
     let s = ""
     for i in 0u64..rows {
@@ -280,6 +295,10 @@ pub fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env } {
     }
     s.push("\r\n")
     s
+}
+
+pub fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    startup_banner_with(shell_bin, true)
 }
 
 test "system info parsers format cleanly" {

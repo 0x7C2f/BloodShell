@@ -1,0 +1,427 @@
+namespace bloodshell
+
+extern service BsWl {
+    fn open(
+        title: std.ffi.CStr,
+        font: std.ffi.CStr,
+        font_size: f64,
+        pad_x: i32,
+        pad_y: i32,
+        width: i32,
+        height: i32,
+        bg_rgb: u32,
+        use_font_cache: i32,
+    ) -> i32 = "bs_wl_open"
+    fn close() = "bs_wl_close"
+    fn wait_event(pty_fd: i32, timeout_ms: i32) -> i32 = "bs_wl_wait_event"
+    fn poll_key(mut out: [u8], cap: i32) -> i32 = "bs_wl_poll_key"
+    fn poll_click(mut out_col: i32, mut out_row: i32, mut out_ctrl: i32) -> i32 = "bs_wl_poll_click"
+    fn open_url(url: std.ffi.CStr) = "bs_wl_open_url"
+    fn set_title(title: std.ffi.CStr) = "bs_wl_set_title"
+    fn win_w() -> i32 = "bs_wl_win_w"
+    fn win_h() -> i32 = "bs_wl_win_h"
+    fn cell_w() -> i32 = "bs_wl_cell_w"
+    fn cell_h() -> i32 = "bs_wl_cell_h"
+    fn pad_x() -> i32 = "bs_wl_pad_x"
+    fn pad_y() -> i32 = "bs_wl_pad_y"
+    fn begin_frame(bg_rgb: u32) -> i32 = "bs_wl_begin_frame"
+    fn draw_cell(col: i32, row: i32, cp: u32, fg_rgb: u32, bg_rgb: u32, flags: u32) = "bs_wl_draw_cell"
+    fn draw_cursor(col: i32, row: i32, color_rgb: u32, shape: i32) = "bs_wl_draw_cursor"
+    fn end_frame() = "bs_wl_end_frame"
+}
+
+pub fn is_safe_url(u: str) -> bool {
+    u.starts_with("https://") || u.starts_with("http://") || u.starts_with("mailto:")
+}
+
+priv fn is_url_break(b: u8) -> bool {
+    b <= 32u8 || b == 34u8 || b == 39u8 || b == 60u8 || b == 62u8 || b == 96u8 || b == 124u8
+}
+
+priv fn is_url_trail(b: u8) -> bool {
+    b == 46u8 || b == 44u8 || b == 59u8 || b == 58u8 || b == 41u8 || b == 93u8 || b == 125u8 || b == 33u8 || b == 63u8
+}
+
+priv fn col_to_byte(line: str, target_col: u64) -> Option<u64> {
+    let idx: u64 = 0u64
+    let col: u64 = 0u64
+    while idx < line.len() {
+        if col == target_col {
+            return .Some(idx)
+        }
+        let d = std.text.decode_char(line, idx)
+        idx += d.len
+        col += 1u64
+    }
+    .None
+}
+
+pub fn url_at_col(line: str, col: u64) -> Option<str> {
+    if line.is_empty() {
+        return .None
+    }
+    let .Some(pos) = col_to_byte(line, col) else { return .None }
+    let start = pos
+    while start > 0u64 && !is_url_break(line.byte(start - 1u64)) {
+        start -= 1u64
+    }
+    let end = pos
+    while end < line.len() && !is_url_break(line.byte(end)) {
+        end += 1u64
+    }
+    while end > start && is_url_trail(line.byte(end - 1u64)) {
+        end -= 1u64
+    }
+    if end <= start {
+        return .None
+    }
+    let cand = line[start..end].clone()
+    if is_safe_url(cand) {
+        return .Some(cand)
+    }
+    .None
+}
+
+pub fn open_url_safe(url: str) needs { BsWl } {
+    if !is_safe_url(url) {
+        return
+    }
+    let _ = provide { std.mem.Arena } {
+        let cu = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => c"" }
+        BsWl.open_url(cu)
+    }
+}
+
+priv fn pack_rgb(c: vt.Rgb) -> u32 {
+    (c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32()
+}
+
+priv fn xterm_256_rgb(idx: u8, ansi: [vt.Rgb; 16]) -> u32 {
+    if idx < 16u8 {
+        return pack_rgb(ansi[idx.to_u64()])
+    }
+    if idx < 232u8 {
+        let n = idx.to_u32() - 16u32
+        let r = n / 36u32
+        let g = (n % 36u32) / 6u32
+        let b = n % 6u32
+        let rv = if r == 0u32 { 0u32 } else { 55u32 + r * 40u32 }
+        let gv = if g == 0u32 { 0u32 } else { 55u32 + g * 40u32 }
+        let bv = if b == 0u32 { 0u32 } else { 55u32 + b * 40u32 }
+        return (rv << 16u32) | (gv << 8u32) | bv
+    }
+    let v = 8u32 + (idx.to_u32() - 232u32) * 10u32
+    (v << 16u32) | (v << 8u32) | v
+}
+
+priv fn resolve_color(c: vt.Color, fallback: u32, ansi: [vt.Rgb; 16]) -> (u32, bool) {
+    match c {
+        .Default => (fallback, false)
+        .Indexed(idx) => (xterm_256_rgb(idx, ansi), true)
+        .Rgb { r, g, b } => ((r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32(), true)
+    }
+}
+
+priv fn shm_grid_size(win_w: i32, win_h: i32, cell_w: i32, cell_h: i32, pad_x: i32, pad_y: i32) -> (u64, u64) {
+    let inner_w = win_w - pad_x * 2i32
+    let inner_h = win_h - pad_y * 2i32
+    let cw = if cell_w > 0i32 { cell_w } else { 8i32 }
+    let ch = if cell_h > 0i32 { cell_h } else { 16i32 }
+    let cols_i = if inner_w > 0i32 { inner_w / cw } else { 80i32 }
+    let rows_i = if inner_h > 0i32 { inner_h / ch } else { 24i32 }
+    let cols: u64 = if cols_i < 2i32 { 2u64 } else { cols_i.to_u64() }
+    let rows: u64 = if rows_i < 2i32 { 2u64 } else { rows_i.to_u64() }
+    (rows, cols)
+}
+
+priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { BsWl } {
+    let def_bg = pack_rgb(theme.bg)
+    let def_fg = pack_rgb(theme.fg)
+    let cur_rgb = pack_rgb(theme.cursor)
+    if BsWl.begin_frame(def_bg) == 0i32 {
+        return
+    }
+    let rows = term.rows()
+    let cols = term.cols()
+    for r in 0u64..rows {
+        for c in 0u64..cols {
+            let cell = term.cell(r, c)
+            let st = term.style_at(r, c)
+            let (fg, _) = resolve_color(st.fg(), def_fg, theme.ansi)
+            let (bg, has_bg) = resolve_color(st.bg(), def_bg, theme.ansi)
+            let cp = cell.codepoint()
+            let flags: u32 = 0u32
+            if st.has_attr(vt.ATTR_BOLD) { flags = flags | 1u32 }
+            if st.has_attr(vt.ATTR_DIM) { flags = flags | 2u32 }
+            if st.underline() != .None { flags = flags | 4u32 }
+            if st.has_attr(vt.ATTR_REVERSE) { flags = flags | 8u32 }
+            if st.has_attr(vt.ATTR_STRIKE) { flags = flags | 16u32 }
+            if has_bg { flags = flags | 32u32 }
+            if cp > 32u32 || flags != 0u32 {
+                BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, bg, flags)
+            }
+        }
+    }
+    let cur = term.cursor()
+    if cur.visible {
+        let shape: i32 = match cur.shape {
+            .Block => 0i32
+            .Underline => 1i32
+            .Bar => 2i32
+        }
+        BsWl.draw_cursor(cur.col.to_i32(), cur.row.to_i32(), cur_rgb, shape)
+        let cur_cell = term.cell(cur.row, cur.col)
+        let cp = cur_cell.codepoint()
+        if cp > 32u32 && shape == 0i32 {
+            BsWl.draw_cell(cur.col.to_i32(), cur.row.to_i32(), cp, pack_rgb(theme.cursor_text), cur_rgb, 0u32)
+        }
+    }
+    BsWl.end_frame()
+}
+
+pub fn run_shm_shell(
+    cfg: BsConfig,
+    program: str,
+    show_splash: bool,
+    term_theme: ui.terminal.Theme,
+) -> u8 needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let est_cw: i32 = (cfg.font_size.to_f64() * 0.65).to_i32() + 1i32
+    let est_ch: i32 = (cfg.font_size.to_f64() * 1.35).to_i32() + 2i32
+    let (est_rows, est_cols) = shm_grid_size(
+        cfg.width.to_i32(),
+        cfg.height.to_i32(),
+        est_cw,
+        est_ch,
+        cfg.pad_x.to_i32(),
+        cfg.pad_y.to_i32(),
+    )
+    let env_policy = if cfg.exec_prog.is_empty() {
+        pty.EnvPolicy.Overlay { set: [("FASTFETCH_RAN", "1")], unset: [] }
+    } else {
+        pty.EnvPolicy.Inherit
+    }
+    let font_cache_flag: i32 = if cfg.font_cache { 1i32 } else { 0i32 }
+
+    let early_pty: Option<pty.Pty> = if cfg.early_pty {
+        let ws0 = pty.WinSize { rows: est_rows.to_u16(), cols: est_cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }
+        let opts0 = pty.SpawnOptions { cwd: cfg.cwd.clone(), env: env_policy.clone(), size: ws0 }
+        let p0 = pty.Pty.spawn(program, cfg.exec_args.view_of(), opts0) catch {
+            err => {
+                std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+                return 1u8
+            }
+        }
+        .Some(p0)
+    } else {
+        .None
+    }
+
+    let rc = provide { std.mem.Arena } {
+        let c_title = std.ffi.CStr.from_str(cfg.title) catch { std.Malformed { .. } => c"BloodShell" }
+        let c_font = std.ffi.CStr.from_str(cfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
+        BsWl.open(
+            c_title,
+            c_font,
+            cfg.font_size.to_f64(),
+            cfg.pad_x.to_i32(),
+            cfg.pad_y.to_i32(),
+            cfg.width.to_i32(),
+            cfg.height.to_i32(),
+            pack_rgb(term_theme.bg),
+            font_cache_flag,
+        )
+    }
+    if rc != 0i32 {
+        match move early_pty {
+            .Some(p0) => {
+                let _ = p0.kill_and_close()
+            }
+            .None => {}
+        }
+        std.sys.Stdio.eprintln("bs: Wayland wl_shm init failed (code $rc)")
+        return 1u8
+    }
+
+    let (rows, cols) = shm_grid_size(
+        BsWl.win_w(),
+        BsWl.win_h(),
+        BsWl.cell_w(),
+        BsWl.cell_h(),
+        BsWl.pad_x(),
+        BsWl.pad_y(),
+    )
+    let p: pty.Pty = match move early_pty {
+        .Some(p0) => {
+            if rows != est_rows || cols != est_cols {
+                p0.resize(pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
+                    std.sys.IoError { .. } => {}
+                }
+            }
+            p0
+        }
+        .None => {
+            let ws = pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }
+            let opts = pty.SpawnOptions { cwd: cfg.cwd.clone(), env: env_policy, size: ws }
+            pty.Pty.spawn(program, cfg.exec_args.view_of(), opts) catch {
+                err => {
+                    BsWl.close()
+                    std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+                    return 1u8
+                }
+            }
+        }
+    }
+    let pty_fd: i32 = match p.wait_handle().as_raw_fd() {
+        .Some(fd) => fd
+        .None => -1i32
+    }
+
+    let term = vt.Terminal.new(rows, cols)
+    let cseq = cursor_style_seq(cfg.cursor_shape, cfg.cursor_blink)
+    term.feed_str(cseq)
+    if show_splash {
+        term.feed_str(startup_banner_with(program, cfg.gpu_cache))
+    }
+
+        let pty_buf = std.bytes.Bytes.with_capacity(262144u64)
+        let key_buf = Vec.filled(64u64, 0u8)
+        let events: Vec<vt.Event> = []
+        let running: bool = true
+        let dirty: bool = true
+        let last_render_ns: u64 = 0u64
+
+        while running && !p.is_eof() {
+            let now_ns = std.sys.Clock.now()
+            if dirty && (last_render_ns == 0u64 || now_ns - last_render_ns >= 8000000u64) {
+                render_shm_frame(term, term_theme)
+                last_render_ns = std.sys.Clock.now()
+                dirty = false
+            }
+
+            let wait_ms: i32 = if dirty { 4i32 } else { 50i32 }
+            let ev_flags = BsWl.wait_event(pty_fd, wait_ms)
+            if (ev_flags & 4i32) != 0i32 {
+                running = false
+                break
+            }
+            if (ev_flags & 8i32) != 0i32 {
+                let (nr, nc) = shm_grid_size(
+                    BsWl.win_w(),
+                    BsWl.win_h(),
+                    BsWl.cell_w(),
+                    BsWl.cell_h(),
+                    BsWl.pad_x(),
+                    BsWl.pad_y(),
+                )
+                if nr != term.rows() || nc != term.cols() {
+                    term.resize(nr, nc)
+                    p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
+                        std.sys.IoError { .. } => {}
+                    }
+                    dirty = true
+                }
+            }
+
+            loop {
+                let n = BsWl.poll_key(mut key_buf.items.slice_mut(0u64, key_buf.len()), 64i32)
+                if n < 0i32 {
+                    running = false
+                    break
+                }
+                if n == 0i32 {
+                    break
+                }
+                p.write_all(key_buf.view_of()[0u64..n.to_u64()]) catch {
+                    std.sys.IoError { .. } => {
+                        running = false
+                        break
+                    }
+                }
+            }
+
+            // Open OSC 8 hyperlinks or plain URLs on Left-Click (when not in mouse-tracking mode) or Ctrl+Left-Click
+            let c_col: i32 = 0i32
+            let c_row: i32 = 0i32
+            let c_ctrl: i32 = 0i32
+            while BsWl.poll_click(mut c_col, mut c_row, mut c_ctrl) != 0i32 {
+                let mouse_app = term.modes().mouse_tracking != .None
+                if (c_ctrl != 0i32 || !mouse_app) && c_row >= 0i32 && c_col >= 0i32 {
+                    let row = c_row.to_u64()
+                    let col = c_col.to_u64()
+                    if row < term.rows() && col < term.cols() {
+                        if term.hyperlink_at(row, col) is .Some(hl) && is_safe_url(hl.uri) {
+                            open_url_safe(hl.uri)
+                        } else if url_at_col(term.row_text(row), col) is .Some(u) {
+                            open_url_safe(u)
+                        }
+                    }
+                }
+            }
+
+            if (ev_flags & 2i32) != 0i32 {
+                let drain_start = std.sys.Clock.now()
+                loop (reads: u64 = 0u64) {
+                    pty_buf.clear()
+                    let rn = p.read_some(mut pty_buf) catch { std.sys.IoError { .. } => 0u64 }
+                    if rn > 0u64 {
+                        term.feed(pty_buf.view_of())
+                        dirty = true
+                        if reads < 256u64 && std.sys.Clock.now() - drain_start < 8000000u64 {
+                            let more = BsWl.wait_event(pty_fd, 0i32)
+                            if (more & 4i32) != 0i32 {
+                                running = false
+                                break
+                            }
+                            if (more & 2i32) != 0i32 {
+                                continue(reads + 1u64)
+                            }
+                        }
+                    } else if p.is_eof() {
+                        running = false
+                    }
+                    break
+                }
+                if dirty {
+                    events.clear()
+                    term.drain_events(mut events)
+                    for i in 0u64..events.len() {
+                        if events.get_cloned(i) is .Some(ev) {
+                            match ev {
+                                .Title(t) => {
+                                    let _ = provide { std.mem.Arena } {
+                                        let ct = std.ffi.CStr.from_str(if t.is_empty() { "BloodShell" } else { t }) catch { std.Malformed { .. } => c"BloodShell" }
+                                        BsWl.set_title(ct)
+                                    }
+                                }
+                                .Reply(b) => {
+                                    p.write_all(b.view_of()) catch { std.sys.IoError { .. } => {} }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            } else if dirty {
+                render_shm_frame(term, term_theme)
+                last_render_ns = std.sys.Clock.now()
+                dirty = false
+            }
+
+            if p.try_wait().is_some() {
+                running = false
+            }
+        }
+
+    let _ = p.kill_and_close()
+    BsWl.close()
+    0u8
+}
+
+test "url_at_col extracts safe urls and trims trailing punctuation" {
+    assert url_at_col("visit https://github.com/0x7C2f/bloodshell, thanks!", 10u64) == .Some("https://github.com/0x7C2f/bloodshell")
+    assert url_at_col("λ  http://www.google.com", 3u64) == .Some("http://www.google.com")
+    assert url_at_col("bsh: https://google.com: No such file or directory", 8u64) == .Some("https://google.com")
+    assert url_at_col("http://example.com.", 2u64) == .Some("http://example.com")
+    assert url_at_col("file:///etc/passwd", 4u64).is_none()
+    assert url_at_col("plain text only", 2u64).is_none()
+}
