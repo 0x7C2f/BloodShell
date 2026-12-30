@@ -1,6 +1,6 @@
 # BloodShell
 
-[![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge)
+[![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge) [![BloodPkg](https://bloodpkg.org/badge/0x7c2f/bloodshell.svg)](https://bloodpkg.org/pkg/0x7c2f/bloodshell/)
 
 **BloodShell** is a minimal native terminal emulator for Wayland and Xorg (Linux) written in [Blood](https://blood-lang.org) (`v0.0.28`), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages with toggleable CPU (`wl_shm`) and GPU (`wgpu-native` v29) backends.
 
