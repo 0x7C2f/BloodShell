@@ -21,10 +21,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang curl unzip \
+            clang curl unzip gnupg lsb-release software-properties-common \
             libwayland-dev libxcb1-dev libxkbcommon-dev \
             libfreetype-dev libharfbuzz-dev libfontconfig1-dev \
             libvulkan-dev
+          if ! echo '#embed "/dev/null"' | clang -std=c23 -E - >/dev/null 2>&1; then
+            if apt-cache show clang-20 >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends clang-20
+              echo "BLOOD_CC=clang-20" >> "$GITHUB_ENV"
+            elif apt-cache show clang-19 >/dev/null 2>&1; then
+              sudo apt-get install -y --no-install-recommends clang-19
+              echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
+            else
+              curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+              sudo bash /tmp/llvm.sh 20
+              rm -f /tmp/llvm.sh
+              echo "BLOOD_CC=clang-20" >> "$GITHUB_ENV"
+            fi
+          fi
 
       - name: Install wgpu-native v29.0.1.1
         run: |
