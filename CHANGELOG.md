@@ -2,6 +2,10 @@
 
 Notable changes to BloodShell.
 
+## v0.1.4 (2026-12-30)
+
+- fix: download Blood archive by expected name in release.yml; bump 0.1.4 ([`75b41c1`](https://github.com/0x7C2f/bloodshell/commit/75b41c1))
+
 ## v0.1.3 (2026-12-30)
 
 ### Added
