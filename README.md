@@ -2,6 +2,8 @@
 
 # BloodShell
 
+[![HOL Blood scan](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-bloodshell)](https://hol.org/registry/blood-lang/awesome-bloodshell/trust?utm_source=hol_marketplace&utm_medium=blood_badge&utm_campaign=blood&utm_content=awesome-bloodshell&utm_term=awesome_blood)
+
 [![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge) [![BloodPkg](https://bloodpkg.org/badge/0x7c2f/bloodshell.svg)](https://bloodpkg.org/pkg/0x7c2f/bloodshell/)
 
 A minimal native terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
