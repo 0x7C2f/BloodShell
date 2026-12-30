@@ -2,6 +2,19 @@
 
 Notable changes to BloodShell.
 
+## v0.1.2 (2026-12-29)
+
+- Add wl_shm backend, X11 fallback, clickable links, built-in shell, and workflows ([`9d0509c`](https://github.com/0x7C2f/bloodshell/commit/9d0509c))
+
+## v0.1.1 (2026-12-29)
+
+- Add clickable links and built-in interactive Blood shell (bs --shell) ([`47d9351`](https://github.com/0x7C2f/bloodshell/commit/47d9351))
+- Add burst PTY drain, Actions workflows, updated benchmarks, and Xorg docs ([`998a597`](https://github.com/0x7C2f/bloodshell/commit/998a597))
+- Add wl_shm backend, config toggles, X11 fallback, and benchmarks ([`94af953`](https://github.com/0x7C2f/bloodshell/commit/94af953))
+- Split BloodShell into modules and add gen-wiki.py and release workflow ([`fa3b54e`](https://github.com/0x7C2f/bloodshell/commit/fa3b54e))
+- Add font size, padding, cursor, color, splash, hot reload, and icon support ([`394bfc2`](https://github.com/0x7C2f/bloodshell/commit/394bfc2))
+- Initial release: BloodShell (bs) v0.1.0 ([`e7425b4`](https://github.com/0x7C2f/bloodshell/commit/e7425b4))
+
 ## v0.1.0 (2026-12-29)
 
 - Read GPU from sysfs/pci.ids instead of spawning subprocesses ([`2624180`](https://github.com/0x7C2f/bloodshell/commit/2624180))
