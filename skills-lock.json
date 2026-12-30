@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "writing-changelogs": {
+      "source": "riekelt/technical-writer",
+      "sourceType": "github",
+      "skillPath": "plugins/technical-writer/skills/writing-changelogs/SKILL.md",
+      "computedHash": "75e3a4d224d78dacfbd4f21542dc9d0c028471963811b366d7f595df95ff00ce"
+    }
+  }
+}

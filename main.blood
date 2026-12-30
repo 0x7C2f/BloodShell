@@ -195,7 +195,7 @@ priv fn apply_pane_style(
     pane.feed(std.bytes.of_str(seq).view_of(), now_ns, mut actions)
 }
 
-priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh } {
+priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh, http.Client } {
     let home_dir = pick_home()
     let fallback_shell = pick_shell()
     let raw_args = std.os.args()
@@ -205,7 +205,7 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         return 0u8
     }
     if pre.show_version {
-        let _ = std.sys.Stdio.write_out("bs 0.1.0\n") catch { std.sys.IoError { .. } => return 1u8 }
+        let _ = std.sys.Stdio.write_out("bs ${VERSION}\n") catch { std.sys.IoError { .. } => return 1u8 }
         return 0u8
     }
     if pre.shell_mode {
@@ -229,11 +229,19 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         cfg.shell
     }
     let show_splash = cfg.splash && cfg.exec_prog.is_empty()
+    let update_notice = if cfg.exec_prog.is_empty() { update_banner(home_dir) } else { "" }
     if !cfg.gpu {
         let has_wayland = (std.sys.Env.var("WAYLAND_DISPLAY") ?? "").len() > 0u64
         let has_x11 = (std.sys.Env.var("DISPLAY") ?? "").len() > 0u64
         if has_wayland || !has_x11 {
-            return run_shm_shell(cfg, program, show_splash, resolve_theme(cfg))
+            let reload_ctx = ShmReloadCtx {
+                home_dir: home_dir.clone(),
+                fallback_shell: fallback_shell.clone(),
+                explicit_config_path: pre.config_path.clone(),
+                raw_args: raw_args.clone(),
+            }
+            let shm_theme = resolve_theme(cfg)
+            return run_shm_shell(move cfg, program, show_splash, move shm_theme, update_notice, reload_ctx)
         }
         std.sys.Stdio.eprintln("bs: wl_shm requires Wayland; falling back to X11 backend")
     }
@@ -336,11 +344,16 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         let banner = startup_banner_with(program, cfg.gpu_cache)
         pane.feed(std.bytes.of_str(banner).view_of(), start_ns, mut actions)
     }
+    if !update_notice.is_empty() {
+        pane.feed(std.bytes.of_str(update_notice).view_of(), start_ns, mut actions)
+    }
     let cur_w: f32 = win_w
     let cur_h: f32 = win_h
     let cur_font_size: f32 = cfg.font_size
     let base_font_size: f32 = cfg.font_size
     let cur_cfg = cfg
+    let cfg_stamp = config_stamp(home_dir, pre.config_path)
+    let last_cfg_check_ns: u64 = start_ns
     let px: f32 = 0.0
     let py: f32 = 0.0
     let pointer_down: bool = false
@@ -350,6 +363,15 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
 
     while running && win.is_open() && !session.is_eof() {
         let now_ns = std.sys.Clock.now()
+        let should_reload_cfg: bool = false
+        if now_ns - last_cfg_check_ns >= 250000000u64 {
+            last_cfg_check_ns = now_ns
+            let next_stamp = config_stamp(home_dir, pre.config_path)
+            if !config_stamp_eq(next_stamp, cfg_stamp) {
+                cfg_stamp = next_stamp
+                should_reload_cfg = true
+            }
+        }
         let wait_ms: u64 = match pane.next_tick_deadline_ns(now_ns) {
             .Some(dl) => {
                 if dl <= now_ns {
@@ -398,23 +420,7 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
             if ev.kind == ui.engine.EV_KEY {
                 let kmods = ui.terminal.mods_from_host_for(ev.mods, ui.terminal.HostPlatform.current())
                 if kmods.ctrl && kmods.shift && (ev.a == 114i32 || ev.a == 82i32) {
-                    let rcfg_file = load_config(home_dir, fallback_shell, pre.config_path)
-                    let rcfg = parse_args(raw_args.view_of(), move rcfg_file)
-                    let (rm, rb) = load_mono_faces(mut win, rcfg.font)
-                    mono_face = rm
-                    bold_face = rb
-                    cur_font_size = rcfg.font_size
-                    base_font_size = rcfg.font_size
-                    metrics = measure_mono_metrics(win, cur_font_size, mono_face, rcfg.pad_x, rcfg.pad_y)
-                    let rmkey = "${rcfg.font}:${cur_font_size}:${rcfg.pad_x}:${rcfg.pad_y}"
-                    write_metrics_cache(home_dir, rmkey, metrics)
-                    apply_pane_style(mut pane, rcfg, mono_face, bold_face, metrics, now_ns, mut actions)
-                    cur_cfg = rcfg
-                    cur_grid = initial_grid(cur_w, cur_h, metrics)
-                    session.resize(cur_grid, .None) catch {
-                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                    }
-                    dirty = true
+                    should_reload_cfg = true
                     continue
                 }
                 if kmods.ctrl && !kmods.alt && !kmods.super_key {
@@ -457,6 +463,38 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
                     dirty = true
                 }
             }
+        }
+
+        if should_reload_cfg {
+            cfg_stamp = config_stamp(home_dir, pre.config_path)
+            let rcfg_file = load_config(home_dir, fallback_shell, pre.config_path)
+            let rcfg = parse_args(raw_args.view_of(), move rcfg_file)
+            if rcfg.font != cur_cfg.font
+                || rcfg.font_size != cur_cfg.font_size
+                || rcfg.pad_x != cur_cfg.pad_x
+                || rcfg.pad_y != cur_cfg.pad_y
+            {
+                let (rm, rb) = load_mono_faces(mut win, rcfg.font)
+                mono_face = rm
+                bold_face = rb
+                cur_font_size = rcfg.font_size
+                base_font_size = rcfg.font_size
+                metrics = measure_mono_metrics(win, cur_font_size, mono_face, rcfg.pad_x, rcfg.pad_y)
+                if rcfg.metrics_cache {
+                    let rmkey = "${rcfg.font}:${cur_font_size}:${rcfg.pad_x}:${rcfg.pad_y}"
+                    write_metrics_cache(home_dir, rmkey, metrics)
+                }
+            }
+            apply_pane_style(mut pane, rcfg, mono_face, bold_face, metrics, now_ns, mut actions)
+            cur_cfg = rcfg
+            let next_grid = initial_grid(cur_w, cur_h, metrics)
+            if next_grid.rows != cur_grid.rows || next_grid.cols != cur_grid.cols {
+                cur_grid = next_grid
+                session.resize(cur_grid, .None) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                }
+            }
+            dirty = true
         }
 
         // Drain PTY output with an 8 ms burst budget so heavy output coalesces into fewer frames.
@@ -517,7 +555,17 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh } {
+    provide {
+        std.sys.Host,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig.default()),
+        tls.Unaudited,
+        ui.WindowHost,
+        pty.PtySys,
+        std.os.Libc,
+        BsWl,
+        BsSh,
+    } {
         run_shell()
     }
 }

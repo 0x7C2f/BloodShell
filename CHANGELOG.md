@@ -2,15 +2,36 @@
 
 Notable changes to BloodShell.
 
-## v0.1.2 (2026-12-29)
+## v0.1.3 (2026-12-30)
 
-- Add wl_shm backend, X11 fallback, clickable links, built-in shell, and workflows ([`9d0509c`](https://github.com/0x7C2f/bloodshell/commit/9d0509c))
+### Added
+
+- **XDG config directory support.** BloodShell now reads the first existing config file in order: explicit `--config <path>` (appending `config` when `<path>` ends with `/`), `$XDG_CONFIG_HOME/bloodshell/config` (default `~/.config/bloodshell/config`), `$XDG_CONFIG_HOME/bloodshell/bloodshell.conf`, `~/.bsrc`, and `~/.bs/config` ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Automatic live config reloading in both backends.** Both the CPU `wl_shm` backend (`shm_backend.blood`) and the GPU backend (`main.blood`) now poll `config_stamp` every 250 ms, following symlinks (`std.sys.Fs.resolve`) and checking `modified`, `changed`, size, and inode/device. Changes to `theme`, `fg`, `bg`, `cursor`, `cursor_shape`, `cursor_blink`, `font`, `font_size`, `pad_x`, and `pad_y` apply without restarting and resize the VT/PTY grid when cell metrics change. The `wl_shm` backend adds `bs_wl_reload_font` in `native/bs_wl.c` (preserving existing faces if loading fails) ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **HarfBuzz text shaping and ligatures in the `wl_shm` backend.** `native/bs_wl.c` now shapes row runs with HarfBuzz (`hb.h` / `hb-ft.h`) using a 1024-cell row buffer (`CellDraw`) and links `harfbuzz` in `package.blood` ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Cached GitHub release update banner.** New `update.blood` fetches the latest release from GitHub over HTTPS via the `http` and `tls` packages once every 24 hours (cached in `~/.bs/update.cache`) and prints an update notice on interactive startup ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Unit tests for config resolution and live-reload detection.** Added `std.sys.MemFs`-backed tests in `config.blood` covering `resolve_config_dir`, `load_config_with` precedence (including `~/.bsrc`, `~/.config/bloodshell/config`, `XDG_CONFIG_HOME`, `~/.bs/config`, and `--config`), and `config_stamp_with` edit, creation, and removal detection ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+
+### Changed
+
+- **Single starter config in `install.sh`.** `install_default_config()` now respects `$XDG_CONFIG_HOME` and writes a starter `config` only when none of `$cfg_dir/config`, `$cfg_dir/bloodshell.conf`, `~/.bsrc`, or `~/.bs/config` already exist, preventing existing `~/.bsrc` or `~/.bs/config` setups from being shadowed ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Blood toolchain bumped from `0.0.26` to `0.0.28`.** Updated `package.blood`, `package.lock`, `.github/workflows/release.yml`, `packaging/aur/bloodshell-git/PKGBUILD`, `README.md`, `SECURITY.md`, and wiki/site docs ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Centralized version string.** `config.blood` (`help_text`), `main.blood` (`--version`), and `splash.blood` (`TERM`) now read `VERSION` from `update.blood` instead of hardcoding `0.1.0` ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Updated documentation and wiki.** Synced `README.md`, `wiki/Configuration.md`, `wiki/Scripting-and-CLI.md`, `wiki/Installation.md`, `docs/index.html`, and `docs/wiki.html` with the full config lookup order, all 20 config keys, CLI flags, installer behavior, and live reloading ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+
+### Fixed
+
+- **`--config ~` expansion corrupted when `--cwd` preceded it.** `parse_args` in `config.blood` previously expanded `--config` against `cfg.cwd` after `--cwd` could mutate it. It now captures the initial `home_dir` before parsing arguments ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+- **Twelve `blood lint` warnings blocked clean release checks.** Replaced empty `catch` swallows and catch-all arms in `shm_backend.blood` and `shell.blood` with explicit error handling and error names (`Malformed`, `std.Overflow`) so `blood lint` passes with 0 findings. Also avoided unnecessary `toks.pop()` in `sh_eval_line` by slicing out trailing `&` ([`aa256a3`](https://github.com/0x7C2f/bloodshell/commit/aa256a3)).
+
+### Known issues
+
+- **`VERSION` constant and `package.blood` version lag behind git tags.** Both `update.blood` (`VERSION`) and `package.blood` (`version`) remain `"0.1.0"` while the release tag is `v0.1.3`, so the startup update banner compares against `0.1.0`.
+- **Startup-only config keys require restart.** `shell`, `cwd`, `gpu`, `splash`, `width`, `height`, and `early_pty` are not live-reloaded.
 
 ## v0.1.1 (2026-12-29)
 
-- Add clickable links and built-in interactive Blood shell (bs --shell) ([`47d9351`](https://github.com/0x7C2f/bloodshell/commit/47d9351))
-- Add burst PTY drain, Actions workflows, updated benchmarks, and Xorg docs ([`998a597`](https://github.com/0x7C2f/bloodshell/commit/998a597))
-- Add wl_shm backend, config toggles, X11 fallback, and benchmarks ([`94af953`](https://github.com/0x7C2f/bloodshell/commit/94af953))
+- Add wl_shm backend, X11 fallback, clickable links, built-in shell, and workflows ([`9d0509c`](https://github.com/0x7C2f/bloodshell/commit/9d0509c))
 - Split BloodShell into modules and add gen-wiki.py and release workflow ([`fa3b54e`](https://github.com/0x7C2f/bloodshell/commit/fa3b54e))
 - Add font size, padding, cursor, color, splash, hot reload, and icon support ([`394bfc2`](https://github.com/0x7C2f/bloodshell/commit/394bfc2))
 - Initial release: BloodShell (bs) v0.1.0 ([`e7425b4`](https://github.com/0x7C2f/bloodshell/commit/e7425b4))

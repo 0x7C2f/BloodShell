@@ -287,12 +287,12 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
         "false" => return 1i32
         "pwd" => {
             let cwd = sh_getcwd_str()
-            let _ = std.sys.Stdio.write_out("$cwd\n") catch { std.sys.IoError { .. } => {} }
+            std.sys.Stdio.write_out("$cwd\n") catch { std.sys.IoError { .. } => return 1i32 }
             return 0i32
         }
         "clear" => {
             let e = std.text.from_scalar(27u32)
-            let _ = std.sys.Stdio.write_out("$e[2J$e[H") catch { std.sys.IoError { .. } => {} }
+            std.sys.Stdio.write_out("$e[2J$e[H") catch { std.sys.IoError { .. } => return 1i32 }
             return 0i32
         }
         "echo" => {
@@ -308,7 +308,7 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
                 out.push(args[i])
             }
             if nl { out.push("\n") }
-            let _ = std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => {} }
+            std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1i32 }
             return 0i32
         }
         "cd" => {
@@ -372,7 +372,7 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
                 for i in 0u64..keys.len() {
                     let k = keys[i]
                     if st.aliases.lookup(k) is .Some(v) {
-                        let _ = std.sys.Stdio.write_out("alias $k='$v'\n") catch { std.sys.IoError { .. } => {} }
+                        std.sys.Stdio.write_out("alias $k='$v'\n") catch { std.sys.IoError { .. } => return 1i32 }
                     }
                 }
                 return 0i32
@@ -411,19 +411,28 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
         }
         "fg" => {
             let id: i32 = if args.len() > 1u64 {
-                (std.num.parse_i64(args[1u64]) catch { _ => 0i64 }).to_i32()
+                (std.num.parse_i64(args[1u64]) catch {
+                    Malformed { .. } => 0i64
+                    std.Overflow => 0i64
+                }).to_i32()
             } else { 0i32 }
             return BsSh.fg(id)
         }
         "bg" => {
             let id: i32 = if args.len() > 1u64 {
-                (std.num.parse_i64(args[1u64]) catch { _ => 0i64 }).to_i32()
+                (std.num.parse_i64(args[1u64]) catch {
+                    Malformed { .. } => 0i64
+                    std.Overflow => 0i64
+                }).to_i32()
             } else { 0i32 }
             return BsSh.bg(id)
         }
         "exit" => {
             let code: u8 = if args.len() > 1u64 {
-                (std.num.parse_i64(args[1u64]) catch { _ => 0i64 }).to_u8()
+                (std.num.parse_i64(args[1u64]) catch {
+                    Malformed { .. } => 0i64
+                    std.Overflow => 0i64
+                }).to_u8()
             } else {
                 st.last_status.to_u8()
             }
@@ -433,7 +442,7 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
         }
         "help" => {
             let msg = "BloodShell built-in shell (bs --shell)\nBuiltins: cd pwd echo export unset alias unalias source history jobs fg bg clear true false exit help\nControl:  if/then/elif/else/fi  for/in/do/done  while/do/done  |  >  >>  <  &&  ||  ;  &\n"
-            let _ = std.sys.Stdio.write_out(msg) catch { std.sys.IoError { .. } => {} }
+            std.sys.Stdio.write_out(msg) catch { std.sys.IoError { .. } => return 1i32 }
             return 0i32
         }
         _ => {}
@@ -630,13 +639,10 @@ pub fn sh_eval_line(line: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env
         if run_seg && !raw_segs[i].is_empty() {
             let toks = sh_tokenize(raw_segs[i], st)
             if toks.len() > 0u64 {
-                let bg = false
-                if toks[toks.len() - 1u64] == "\x02&" {
-                    bg = true
-                    let _ = toks.pop() catch { NotFound => "" }
-                }
-                if toks.len() > 0u64 {
-                    rc = sh_exec_pipe_tokens(toks.view_of(), bg, mut st, raw_segs[i])
+                let bg = toks[toks.len() - 1u64] == "\x02&"
+                let tok_len = if bg { toks.len() - 1u64 } else { toks.len() }
+                if tok_len > 0u64 {
+                    rc = sh_exec_pipe_tokens(toks.view_of()[0u64..tok_len], bg, mut st, raw_segs[i])
                     st.last_status = rc
                 }
             }

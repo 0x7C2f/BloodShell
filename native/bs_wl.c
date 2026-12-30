@@ -4,6 +4,8 @@
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <hb.h>
+#include <hb-ft.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +25,7 @@
 #define KEY_BYTES_CAP 32
 #define CLICK_QUEUE_CAP 16
 #define MAX_FALLBACK_FACES 8
+#define MAX_ROW_CELLS 1024
 
 typedef struct {
     int32_t col;
@@ -32,7 +35,15 @@ typedef struct {
 
 typedef struct {
     uint32_t cp;
+    uint32_t fg;
+    uint32_t bg;
+    uint32_t flags;
+} CellDraw;
+
+typedef struct {
+    uint32_t cp;
     uint8_t bold;
+    uint8_t kind;
     uint8_t valid;
     int16_t left;
     int16_t top;
@@ -79,8 +90,14 @@ typedef struct {
     FT_Face fallbacks[MAX_FALLBACK_FACES];
     int num_fallbacks;
     double font_size;
+    hb_font_t *hb_reg;
+    hb_font_t *hb_bold;
+    hb_buffer_t *hb_buf;
 
     CachedGlyph cache[GLYPH_CACHE_CAP];
+    int32_t pending_row;
+    int32_t pending_len;
+    CellDraw pending_cells[MAX_ROW_CELLS];
 
     ShmBuf bufs[2];
     int cur_buf;
@@ -673,29 +690,26 @@ static FT_Face find_fallback_face(uint32_t cp) {
     return face;
 }
 
-static CachedGlyph *get_glyph(uint32_t cp, int bold) {
-    uint32_t h = ((cp * 2654435761u) ^ (uint32_t)(bold * 97)) & (GLYPH_CACHE_CAP - 1);
+static CachedGlyph *glyph_slot(uint32_t key, int bold, uint8_t kind, int *hit) {
+    uint32_t h = ((key * 2654435761u) ^ ((uint32_t)(bold * 97)) ^ ((uint32_t)kind * 193u)) & (GLYPH_CACHE_CAP - 1);
     CachedGlyph *cg = &g.cache[h];
-    if (cg->valid && cg->cp == cp && cg->bold == (uint8_t)bold) {
+    if (cg->valid && cg->cp == key && cg->bold == (uint8_t)bold && cg->kind == kind) {
+        if (hit) *hit = 1;
         return cg;
     }
+    if (hit) *hit = 0;
     free(cg->alpha);
     memset(cg, 0, sizeof(*cg));
-    cg->cp = cp;
+    cg->cp = key;
     cg->bold = (uint8_t)bold;
+    cg->kind = kind;
     cg->valid = 1;
+    return cg;
+}
 
-    FT_Face face = (bold && g.face_bold) ? g.face_bold : g.face_reg;
-    FT_UInt gi = FT_Get_Char_Index(face, cp);
-    if (gi == 0) {
-        FT_Face fb = find_fallback_face(cp);
-        if (fb) {
-            face = fb;
-            gi = FT_Get_Char_Index(face, cp);
-        }
-    }
-    if (gi == 0) return cg;
-    if (FT_Load_Glyph(face, gi, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) return cg;
+static void render_glyph_bitmap(CachedGlyph *cg, FT_Face face, FT_UInt gi) {
+    if (gi == 0) return;
+    if (FT_Load_Glyph(face, gi, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) return;
 
     FT_Bitmap *bm = &face->glyph->bitmap;
     cg->left = (int16_t)face->glyph->bitmap_left;
@@ -711,6 +725,33 @@ static CachedGlyph *get_glyph(uint32_t cp, int bold) {
             }
         }
     }
+}
+
+static CachedGlyph *get_glyph(uint32_t cp, int bold) {
+    int hit = 0;
+    CachedGlyph *cg = glyph_slot(cp, bold, 0, &hit);
+    if (hit) return cg;
+
+    FT_Face face = (bold && g.face_bold) ? g.face_bold : g.face_reg;
+    FT_UInt gi = FT_Get_Char_Index(face, cp);
+    if (gi == 0) {
+        FT_Face fb = find_fallback_face(cp);
+        if (fb) {
+            face = fb;
+            gi = FT_Get_Char_Index(face, cp);
+        }
+    }
+    render_glyph_bitmap(cg, face, gi);
+    return cg;
+}
+
+static CachedGlyph *get_shaped_glyph(uint32_t gid, int bold) {
+    if (gid == 0) return NULL;
+    int hit = 0;
+    CachedGlyph *cg = glyph_slot(gid, bold, 1, &hit);
+    if (hit) return cg;
+    FT_Face face = (bold && g.face_bold) ? g.face_bold : g.face_reg;
+    render_glyph_bitmap(cg, face, gid);
     return cg;
 }
 
@@ -756,6 +797,13 @@ int32_t bs_wl_open(
         if (use_font_cache && reg_path[0]) {
             write_font_cache(fam, reg_path, reg_idx, bold_path, bold_idx);
         }
+    }
+    g.hb_reg = hb_ft_font_create_referenced(g.face_reg);
+    if (g.face_bold) g.hb_bold = hb_ft_font_create_referenced(g.face_bold);
+    g.hb_buf = hb_buffer_create();
+    if (g.hb_buf && !hb_buffer_allocation_successful(g.hb_buf)) {
+        hb_buffer_destroy(g.hb_buf);
+        g.hb_buf = NULL;
     }
 
     if (FT_Load_Char(g.face_reg, 'M', FT_LOAD_DEFAULT) == 0) {
@@ -829,12 +877,92 @@ void bs_wl_close(void) {
     if (g.xkb_state) xkb_state_unref(g.xkb_state);
     if (g.xkb_keymap) xkb_keymap_unref(g.xkb_keymap);
     if (g.xkb_ctx) xkb_context_unref(g.xkb_ctx);
+    if (g.hb_buf) hb_buffer_destroy(g.hb_buf);
+    if (g.hb_bold) hb_font_destroy(g.hb_bold);
+    if (g.hb_reg) hb_font_destroy(g.hb_reg);
     for (int i = 0; i < g.num_fallbacks; i++) FT_Done_Face(g.fallbacks[i]);
     if (g.face_bold) FT_Done_Face(g.face_bold);
     if (g.face_reg) FT_Done_Face(g.face_reg);
     if (g.ft) FT_Done_FreeType(g.ft);
     if (g.display) wl_display_disconnect(g.display);
     memset(&g, 0, sizeof(g));
+}
+
+int32_t bs_wl_reload_font(
+    const char *font,
+    double font_size,
+    int32_t pad_x,
+    int32_t pad_y,
+    int32_t use_font_cache
+) {
+    if (!g.ft) return -1;
+    if (pad_x >= 0) g.pad_x = pad_x;
+    if (pad_y >= 0) g.pad_y = pad_y;
+
+    double next_size = font_size > 4.0 ? font_size : 14.0;
+    const char *fam = (font && font[0]) ? font : "FiraCode Nerd Font Mono";
+    char reg_path[512] = {0};
+    char bold_path[512] = {0};
+    int reg_idx = 0;
+    int bold_idx = 0;
+    FT_Face new_reg = NULL;
+    FT_Face new_bold = NULL;
+
+    if (use_font_cache &&
+        read_font_cache(fam, reg_path, sizeof(reg_path), &reg_idx, bold_path, sizeof(bold_path), &bold_idx) == 0) {
+        new_reg = load_font_face_path(reg_path, reg_idx, next_size);
+        if (bold_path[0]) {
+            new_bold = load_font_face_path(bold_path, bold_idx, next_size);
+        }
+    }
+    if (!new_reg) {
+        new_reg = load_font_face(fam, 0, next_size, reg_path, sizeof(reg_path), &reg_idx);
+        if (!new_reg) new_reg = load_font_face("monospace", 0, next_size, reg_path, sizeof(reg_path), &reg_idx);
+        if (!new_reg) return -2;
+        new_bold = load_font_face(fam, 1, next_size, bold_path, sizeof(bold_path), &bold_idx);
+        if (use_font_cache && reg_path[0]) {
+            write_font_cache(fam, reg_path, reg_idx, bold_path, bold_idx);
+        }
+    }
+
+    for (int i = 0; i < GLYPH_CACHE_CAP; i++) {
+        free(g.cache[i].alpha);
+        g.cache[i].alpha = NULL;
+    }
+    memset(g.cache, 0, sizeof(g.cache));
+
+    if (g.hb_bold) {
+        hb_font_destroy(g.hb_bold);
+        g.hb_bold = NULL;
+    }
+    if (g.hb_reg) {
+        hb_font_destroy(g.hb_reg);
+        g.hb_reg = NULL;
+    }
+    for (int i = 0; i < g.num_fallbacks; i++) {
+        FT_Done_Face(g.fallbacks[i]);
+        g.fallbacks[i] = NULL;
+    }
+    g.num_fallbacks = 0;
+    if (g.face_bold) FT_Done_Face(g.face_bold);
+    if (g.face_reg) FT_Done_Face(g.face_reg);
+
+    g.face_reg = new_reg;
+    g.face_bold = new_bold;
+    g.font_size = next_size;
+    g.hb_reg = hb_ft_font_create_referenced(g.face_reg);
+    if (g.face_bold) g.hb_bold = hb_ft_font_create_referenced(g.face_bold);
+
+    g.cell_w = 0;
+    if (FT_Load_Char(g.face_reg, 'M', FT_LOAD_DEFAULT) == 0) {
+        g.cell_w = (int32_t)(g.face_reg->glyph->advance.x >> 6);
+    }
+    if (g.cell_w <= 0) g.cell_w = (int32_t)(g.font_size * 0.65) + 1;
+    g.baseline = (int32_t)(g.face_reg->size->metrics.ascender >> 6);
+    int32_t desc = (int32_t)(-(g.face_reg->size->metrics.descender >> 6));
+    g.cell_h = g.baseline + desc + 2;
+    if (g.cell_h <= 0) g.cell_h = (int32_t)(g.font_size * 1.35) + 2;
+    return 0;
 }
 
 int32_t bs_wl_wait_event(int32_t pty_fd, int32_t timeout_ms) {
@@ -944,6 +1072,8 @@ int32_t bs_wl_pad_y(void) { return g.pad_y; }
 
 int32_t bs_wl_begin_frame(uint32_t bg_rgb) {
     if (g.closed || !g.surface) return 0;
+    g.pending_row = -1;
+    g.pending_len = 0;
     ShmBuf *b = &g.bufs[g.cur_buf];
     if (b->busy) {
         ShmBuf *alt = &g.bufs[g.cur_buf ^ 1];
@@ -974,6 +1104,151 @@ static void fill_rect(ShmBuf *b, int32_t x, int32_t y, int32_t w, int32_t h, uin
     }
 }
 
+static void draw_glyph_bitmap(
+    ShmBuf *b,
+    const CachedGlyph *cg,
+    int32_t gx,
+    int32_t gy,
+    uint32_t fg_rgb
+) {
+    if (!cg || !cg->alpha) return;
+    for (int32_t y = 0; y < cg->rows; y++) {
+        int32_t py = gy + y;
+        if (py < 0 || py >= b->height) continue;
+        uint32_t *dst_row = b->pixels + (size_t)py * (size_t)b->width;
+        const uint8_t *src_row = cg->alpha + (size_t)y * (size_t)cg->width;
+        for (int32_t x = 0; x < cg->width; x++) {
+            int32_t px = gx + x;
+            if (px < 0 || px >= b->width) continue;
+            dst_row[px] = blend_pixel(dst_row[px], fg_rgb, src_row[x]);
+        }
+    }
+}
+
+static void flush_row(void) {
+    int32_t row = g.pending_row;
+    int32_t n = g.pending_len;
+    g.pending_row = -1;
+    g.pending_len = 0;
+    if (row < 0 || n <= 0 || g.active_buf < 0) return;
+    if (n > MAX_ROW_CELLS) n = MAX_ROW_CELLS;
+    ShmBuf *b = &g.bufs[g.active_buf];
+    int32_t cy = g.pad_y + row * g.cell_h;
+    if (cy >= b->height) return;
+
+    uint32_t eff_fg[MAX_ROW_CELLS];
+    uint8_t cell_bold[MAX_ROW_CELLS];
+    uint8_t cell_under[MAX_ROW_CELLS];
+    uint8_t cell_strike[MAX_ROW_CELLS];
+    for (int32_t i = 0; i < n; i++) {
+        CellDraw *c = &g.pending_cells[i];
+        uint32_t fg = c->fg;
+        uint32_t bg = c->bg;
+        uint32_t fl = c->flags;
+        int rev = (fl & 8u) != 0;
+        int dim = (fl & 2u) != 0;
+        int dbg = (fl & 32u) != 0;
+        if (rev) {
+            uint32_t tmp = fg;
+            fg = bg;
+            bg = tmp;
+            dbg = 1;
+        }
+        if (dim) {
+            uint32_t r = ((fg >> 16) & 0xFFu) * 2 / 3;
+            uint32_t gr = ((fg >> 8) & 0xFFu) * 2 / 3;
+            uint32_t bl = (fg & 0xFFu) * 2 / 3;
+            fg = (r << 16) | (gr << 8) | bl;
+        }
+        eff_fg[i] = fg;
+        cell_bold[i] = (uint8_t)((fl & 1u) != 0);
+        cell_under[i] = (uint8_t)((fl & 4u) != 0);
+        cell_strike[i] = (uint8_t)((fl & 16u) != 0);
+        if (dbg) {
+            int32_t cx = g.pad_x + i * g.cell_w;
+            fill_rect(b, cx, cy, g.cell_w, g.cell_h, rgb_to_argb(bg));
+        }
+    }
+
+    int32_t i = 0;
+    while (i < n) {
+        uint32_t cp = g.pending_cells[i].cp;
+        if (cp == 0u || cp == 32u) {
+            i++;
+            continue;
+        }
+        if (cp < 33u || cp > 126u) {
+            CachedGlyph *cg = get_glyph(cp, cell_bold[i]);
+            draw_glyph_bitmap(
+                b, cg,
+                g.pad_x + i * g.cell_w + (cg ? cg->left : 0),
+                cy + g.baseline - (cg ? cg->top : 0),
+                eff_fg[i]
+            );
+            i++;
+            continue;
+        }
+        int32_t start = i;
+        int bold_flag = cell_bold[i];
+        while (i < n) {
+            uint32_t c_cp = g.pending_cells[i].cp;
+            if (c_cp < 33u || c_cp > 126u || cell_bold[i] != bold_flag) break;
+            i++;
+        }
+        int32_t len = i - start;
+        hb_font_t *hbf = (bold_flag && g.hb_bold) ? g.hb_bold : g.hb_reg;
+        if (g.hb_buf && hbf && len > 0) {
+            char text[MAX_ROW_CELLS];
+            for (int32_t k = 0; k < len; k++) {
+                text[k] = (char)g.pending_cells[start + k].cp;
+            }
+            hb_buffer_clear_contents(g.hb_buf);
+            hb_buffer_set_cluster_level(g.hb_buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
+            hb_buffer_add_utf8(g.hb_buf, text, len, 0, len);
+            hb_buffer_guess_segment_properties(g.hb_buf);
+            hb_shape(hbf, g.hb_buf, NULL, 0);
+            unsigned int count = 0;
+            const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g.hb_buf, &count);
+            const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g.hb_buf, &count);
+            for (unsigned int k = 0; k < count; k++) {
+                uint32_t cluster = info[k].cluster;
+                int32_t off = cluster < (uint32_t)len ? (int32_t)cluster : len - 1;
+                int32_t gx = g.pad_x + (start + off) * g.cell_w + (int32_t)(pos[k].x_offset / 64);
+                int32_t gy = cy + g.baseline - (int32_t)(pos[k].y_offset / 64);
+                CachedGlyph *cg = get_shaped_glyph(info[k].codepoint, bold_flag);
+                if (!cg) {
+                    uint32_t ch = (uint32_t)(unsigned char)text[off];
+                    cg = get_glyph(ch, bold_flag);
+                }
+                if (cg) {
+                    draw_glyph_bitmap(b, cg, gx + cg->left, gy - cg->top, eff_fg[start + off]);
+                }
+            }
+        } else {
+            for (int32_t k = start; k < i; k++) {
+                uint32_t c_cp = g.pending_cells[k].cp;
+                CachedGlyph *cg = get_glyph(c_cp, bold_flag);
+                draw_glyph_bitmap(
+                    b, cg,
+                    g.pad_x + k * g.cell_w + (cg ? cg->left : 0),
+                    cy + g.baseline - (cg ? cg->top : 0),
+                    eff_fg[k]
+                );
+            }
+        }
+    }
+
+    for (int32_t k = 0; k < n; k++) {
+        int32_t cx = g.pad_x + k * g.cell_w;
+        if (cell_under[k]) {
+            fill_rect(b, cx, cy + g.baseline + 1, g.cell_w, 1, rgb_to_argb(eff_fg[k]));
+        }
+        if (cell_strike[k]) {
+            fill_rect(b, cx, cy + g.baseline - (g.cell_h / 4), g.cell_w, 1, rgb_to_argb(eff_fg[k]));
+        }
+    }
+}
+
 void bs_wl_draw_cell(
     int32_t col,
     int32_t row,
@@ -983,61 +1258,28 @@ void bs_wl_draw_cell(
     uint32_t flags
 ) {
     if (g.active_buf < 0) return;
-    ShmBuf *b = &g.bufs[g.active_buf];
-    int32_t cx = g.pad_x + col * g.cell_w;
-    int32_t cy = g.pad_y + row * g.cell_h;
-    if (cx >= b->width || cy >= b->height) return;
-
-    int bold = (flags & 1u) != 0;
-    int dim = (flags & 2u) != 0;
-    int underline = (flags & 4u) != 0;
-    int reverse = (flags & 8u) != 0;
-    int strike = (flags & 16u) != 0;
-    int draw_bg = (flags & 32u) != 0;
-
-    if (reverse) {
-        uint32_t tmp = fg_rgb;
-        fg_rgb = bg_rgb;
-        bg_rgb = tmp;
-        draw_bg = 1;
+    if (col < 0 || row < 0 || col >= MAX_ROW_CELLS) return;
+    if (g.pending_row != row || col < g.pending_len) {
+        flush_row();
+        g.pending_row = row;
+        g.pending_len = 0;
     }
-    if (dim) {
-        uint32_t r = ((fg_rgb >> 16) & 0xFFu) * 2 / 3;
-        uint32_t gr = ((fg_rgb >> 8) & 0xFFu) * 2 / 3;
-        uint32_t bl = (fg_rgb & 0xFFu) * 2 / 3;
-        fg_rgb = (r << 16) | (gr << 8) | bl;
+    while (g.pending_len < col) {
+        CellDraw *gap = &g.pending_cells[g.pending_len];
+        memset(gap, 0, sizeof(*gap));
+        g.pending_len++;
     }
-    if (draw_bg) {
-        fill_rect(b, cx, cy, g.cell_w, g.cell_h, rgb_to_argb(bg_rgb));
-    }
-    if (cp > 32) {
-        CachedGlyph *cg = get_glyph(cp, bold);
-        if (cg && cg->alpha) {
-            int32_t gx = cx + cg->left;
-            int32_t gy = cy + g.baseline - cg->top;
-            for (int32_t y = 0; y < cg->rows; y++) {
-                int32_t py = gy + y;
-                if (py < 0 || py >= b->height) continue;
-                uint32_t *dst_row = b->pixels + (size_t)py * (size_t)b->width;
-                const uint8_t *src_row = cg->alpha + (size_t)y * (size_t)cg->width;
-                for (int32_t x = 0; x < cg->width; x++) {
-                    int32_t px = gx + x;
-                    if (px < 0 || px >= b->width) continue;
-                    dst_row[px] = blend_pixel(dst_row[px], fg_rgb, src_row[x]);
-                }
-            }
-        }
-    }
-    if (underline) {
-        fill_rect(b, cx, cy + g.baseline + 1, g.cell_w, 1, rgb_to_argb(fg_rgb));
-    }
-    if (strike) {
-        fill_rect(b, cx, cy + g.baseline - (g.cell_h / 4), g.cell_w, 1, rgb_to_argb(fg_rgb));
-    }
+    CellDraw *c = &g.pending_cells[col];
+    c->cp = cp;
+    c->fg = fg_rgb;
+    c->bg = bg_rgb;
+    c->flags = flags;
+    g.pending_len = col + 1;
 }
 
 void bs_wl_draw_cursor(int32_t col, int32_t row, uint32_t color_rgb, int32_t shape) {
     if (g.active_buf < 0) return;
+    flush_row();
     ShmBuf *b = &g.bufs[g.active_buf];
     int32_t cx = g.pad_x + col * g.cell_w;
     int32_t cy = g.pad_y + row * g.cell_h;
@@ -1053,6 +1295,7 @@ void bs_wl_draw_cursor(int32_t col, int32_t row, uint32_t color_rgb, int32_t sha
 
 void bs_wl_end_frame(void) {
     if (g.active_buf < 0 || !g.surface) return;
+    flush_row();
     ShmBuf *b = &g.bufs[g.active_buf];
     b->busy = 1;
     wl_surface_attach(g.surface, b->buffer, 0, 0);

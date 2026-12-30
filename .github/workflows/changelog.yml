@@ -22,6 +22,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          import os
+          import re
           import subprocess
 
           PRODUCT_FILES = [
@@ -42,6 +44,37 @@ jobs:
               return subprocess.check_output(["git", *args], text=True).strip()
 
 
+          def load_curated_sections(path="CHANGELOG.md"):
+              """Preserve manually curated version sections (those containing `### ` headings)."""
+              curated = {}
+              if not os.path.exists(path):
+                  return curated
+              with open(path, encoding="utf-8") as f:
+                  text = f.read()
+              parts = re.split(r"(?m)^(?=## )", text)
+              for part in parts:
+                  m = re.match(r"^## (\S+)\s+\(([^)]+)\)", part)
+                  if not m or "\n### " not in part:
+                      continue
+                  ver, date = m.group(1), m.group(2)
+                  body = part.rstrip("\n")
+                  items = []
+                  category = None
+                  for line in body.splitlines()[1:]:
+                      if line.startswith("### "):
+                          category = line[4:].strip()
+                      elif line.startswith("- "):
+                          bullet = line[2:].strip()
+                          sha_m = re.search(r"\(\[`([0-9a-f]{7,40})`\]", bullet)
+                          sha = sha_m.group(1) if sha_m else ""
+                          clean = re.sub(r"\s*\(\[`[0-9a-f]{7,40}`\]\([^)]+\)\)\s*$", "", bullet)
+                          clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", clean)
+                          subject = f"{category}: {clean}" if category else clean
+                          items.append({"subject": subject, "sha": sha, "date": date})
+                  curated[ver] = {"version": ver, "date": date, "md": body, "items": items}
+              return curated
+
+
           def section_items(rev_range):
               out = git(
                   "log",
@@ -60,30 +93,38 @@ jobs:
               return items
 
 
+          curated = load_curated_sections()
           tags = [t for t in git("tag", "--sort=version:refname").splitlines() if t]
 
           releases = []
           prev = None
           for tag in tags:
-              rng = f"{prev}..{tag}" if prev else tag
-              items = section_items(rng)
-              if items:
-                  releases.append({"version": tag, "date": items[0]["date"], "items": items})
+              if tag in curated:
+                  releases.append(curated[tag])
+              else:
+                  rng = f"{prev}..{tag}" if prev else tag
+                  items = section_items(rng)
+                  if items:
+                      releases.append({"version": tag, "date": items[0]["date"], "items": items})
               prev = tag
 
           sections = list(reversed(releases))
 
           lines = ["# Changelog", "", "Notable changes to BloodShell.", ""]
           for sec in sections:
-              lines.append(f"## {sec['version']} ({sec['date']})")
-              lines.append("")
-              for it in sec["items"]:
-                  lines.append(
-                      f"- {it['subject']} ([`{it['sha']}`](https://github.com/{REPO}/commit/{it['sha']}))"
-                  )
-              lines.append("")
+              if "md" in sec:
+                  lines.append(sec["md"])
+                  lines.append("")
+              else:
+                  lines.append(f"## {sec['version']} ({sec['date']})")
+                  lines.append("")
+                  for it in sec["items"]:
+                      lines.append(
+                          f"- {it['subject']} ([`{it['sha']}`](https://github.com/{REPO}/commit/{it['sha']}))"
+                      )
+                  lines.append("")
           changelog_md = "\n".join(lines).rstrip("\n") + "\n"
-          with open("CHANGELOG.md", "w") as f:
+          with open("CHANGELOG.md", "w", encoding="utf-8") as f:
               f.write(changelog_md)
 
           sections_json = []

@@ -2,131 +2,68 @@
 
 # BloodShell
 
-[![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge)
-[![BloodPkg](https://bloodpkg.org/badge/0x7c2f/bloodshell.svg)](https://bloodpkg.org/pkg/0x7c2f/bloodshell/)
+[![Listed on blood.so](https://blood.so/badges/0x7c2f--bloodshell.svg)](https://blood.so/project/0x7c2f--bloodshell/?utm_source=github&utm_medium=badge) [![BloodPkg](https://bloodpkg.org/badge/0x7c2f/bloodshell.svg)](https://bloodpkg.org/pkg/0x7c2f/bloodshell/)
 
-A minimal native GPU terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
+A minimal native terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
 
-**Website:** https://0x7c2f.github.io/bloodshell/ · **Docs:** https://github.com/0x7C2f/bloodshell/wiki
+**Website:** https://0x7c2f.github.io/BloodShell/ · **Docs:** https://github.com/0x7C2f/BloodShell/wiki
 
 ## Features
 
-- Native Wayland / Xorg (Linux) support: fast CPU `wl_shm` renderer on Wayland (default) with automatic X11 fallback and toggleable `wgpu-native` v29 GPU rendering (`gpu=true` / `--gpu`)
-- Non-blocking PTY spawning (`$SHELL` in `$HOME`, fallback `/bin/sh` in `/`)
-- Truecolor VT emulation, keyboard/mouse/IME input, clipboard copy/paste, window resize, and title updates
-- Nerd Font Mono fallback chain (`FiraCode Nerd Font Mono` → `Hack Nerd Font Mono` → `DejaVu Sans Mono`)
-- Simple dotfile config (`~/.bsrc` or `~/.bs/config`)
+- Native Wayland (`wl_shm` default) with automatic X11 fallback and toggleable `wgpu-native` v29 GPU rendering (`gpu=true` / `--gpu`)
+- Non-blocking PTY spawning, truecolor VT emulation, keyboard/mouse/IME input, clipboard, resize, and title updates
+- HarfBuzz text shaping with code ligatures and Nerd Font Mono fallback (`FiraCode` → `Hack` → `DejaVu Sans Mono`)
 - Scriptable CLI (`-e`, `-c`, `--cwd`, `--title`, `--config`, `--font`, `--theme`, `--size`)
-
-## Requirements (Linux x86_64)
-
-- [Blood](https://blood-lang.org) compiler (`0.0.26`+)
-- Clang and a Vulkan driver
-- `wgpu-native` v29 (`webgpu/webgpu.h`, `webgpu/wgpu.h`, `libwgpu_native.so`)
-- Development packages for Wayland, XCB, `xkbcommon`, FreeType, HarfBuzz, and Fontconfig
+- Daily cached update banner on interactive startup (`~/.bs/update.cache`)
 
 ## Install
 
-### Arch Linux / CachyOS (AUR)
+Requires Linux (`x86_64` / `aarch64`), Blood `0.0.28`+, Clang, `wgpu-native` v29, and Wayland/XCB/`xkbcommon`/FreeType/HarfBuzz/Fontconfig dev packages - see [Installation](wiki/Installation.md) for manual builds and troubleshooting.
 
 ```sh
+# Arch Linux / CachyOS (AUR)
 yay -S bloodshell-git
-```
 
-Package page: https://aur.archlinux.org/packages/bloodshell-git
-
-> Requires the `blood` compiler on `PATH` during build (`blood` is not currently packaged on the AUR).
-
-### Install Script
-
-```sh
-git clone https://github.com/0x7C2f/bloodshell.git
-cd bloodshell
+# One-step install script (downloads wgpu-native v29, builds ~/.local/bin/bs)
+git clone https://github.com/0x7C2f/BloodShell.git
+cd BloodShell
 ./install.sh
 ```
 
-`install.sh` will:
-1. Download and install `wgpu-native` v29.0.1.1 into `/usr/local` (with `sudo` + `ldconfig`, skipped if already present).
-2. Lock dependencies, run `blood check`, `blood test`, `blood lint`, and build `~/.local/bin/bs` (with a `bloodshell` symlink).
-3. Create `~/.bs/` and a starter `~/.bsrc` if one does not exist.
-4. Register `~/.local/share/applications/bloodshell.desktop`.
-
-### Manual Build
+## Usage
 
 ```sh
-blood pkg lock
-blood check
-blood test
-blood lint
-blood build -o ~/.local/bin/bs
+bs                                  # interactive terminal
+bs -e htop                          # run a program instead of $SHELL
+bs -c "echo hello && sleep 2"       # run a command via shell -c
+bs --theme blood --size 1280x720    # override theme & initial size
+bs --config ~/.bs/alt.conf          # alternate config file
 ```
 
-## Usage & Scripting
-
-Launch interactively with:
-
-```sh
-bs
-```
-
-Or pass flags for scripts, keybindings, and launchers:
-
-```sh
-bs -e htop                        # run a program instead of $SHELL
-bs -c "echo hello && sleep 2"     # run a command via shell -c
-bs --cwd ~/projects --title Dev   # custom working dir & window title
-bs --theme blood --size 1280x720  # override theme & initial size
-bs --font "Hack Nerd Font Mono"   # override primary monospace font
-bs --config ~/.bs/alt.conf        # alternate config file
-bs --version                      # print version and exit
-bs --help                         # print usage and exit
-```
+Full flag list and Hyprland keybindings → [Scripting & CLI](wiki/Scripting-and-CLI.md).
 
 ## Configuration
 
-BloodShell reads `~/.bsrc` first, falling back to `~/.bs/config` (override with `--config <path>`):
+BloodShell reads the first existing config in order: `--config <path>`, `$XDG_CONFIG_HOME/bloodshell/config` (`~/.config/bloodshell/config`), `bloodshell.conf`, `~/.bsrc`, then `~/.bs/config`. Changes live-reload every ~250 ms in both backends (`Ctrl+Shift+R` manually reloads in GPU mode).
 
 ```ini
-# BloodShell configuration (~/.bsrc, or ~/.bs/config)
 # shell=/bin/bash
 font=FiraCode Nerd Font Mono
+font_size=13
 theme=blood
 width=960
 height=600
 ```
 
-| Key | Description | Default |
-|---|---|---|
-| `shell` | Shell executable to spawn | `$SHELL` (fallback `/bin/sh`) |
-| `font` | Primary monospace font family | `FiraCode Nerd Font Mono` |
-| `theme` | Color theme (`blood`, `dark`, or `light`) | `blood` |
-| `width` | Initial window width (logical pt, min `200`) | `960` |
-| `height` | Initial window height (logical pt, min `120`) | `600` |
+All keys, color overrides, and live-reload details → [Configuration](wiki/Configuration.md).
 
-## Repository Layout
+## Documentation
 
-```text
-.
-├── main.blood                          # Window loop, PTY I/O, font metrics & hot reload
-├── config.blood                        # BsConfig, .bsrc parser, CLI flags & hex parsing
-├── theme.blood                         # Blood palette, theme resolver & cursor sequences
-├── splash.blood                        # ASCII logo & native /proc + sysfs/pci.ids splash
-├── package.blood / package.lock        # Blood manifest and locked dependencies
-├── install.sh                          # One-step Linux installer (binary, icon, desktop entry)
-├── scripts/
-│   ├── gen-changelog.py                # Product-only changelog generator
-│   └── gen-wiki.py                     # Rebuilds docs/wiki.html from wiki/*.md
-├── docs/
-│   ├── banner.jpeg                     # Project banner
-│   ├── index.html                      # GitHub Pages site
-│   ├── wiki.html                       # On-site Wiki viewer (sidebar layout)
-│   ├── changelog.html                  # On-site Changelog viewer
-│   ├── logo.ascii                      # Startup ASCII logo
-│   └── logo.jpeg                       # Project logo
-└── packaging/aur/bloodshell-git/
-    ├── PKGBUILD                        # Arch Linux AUR build script
-    └── .SRCINFO                        # Generated AUR metadata
-```
+- [Installation](wiki/Installation.md) - AUR, `./install.sh`, manual build, and `wgpu-native` v29 requirements
+- [Configuration](wiki/Configuration.md) - config lookup order, live reloading, themes, and Nerd Font setup
+- [Scripting & CLI](wiki/Scripting-and-CLI.md) - CLI flags, examples, and Hyprland keybindings
+- [Startup Splash](wiki/Startup-Splash.md) - ASCII logo, live `/proc` + sysfs/`pci.ids` vitals, and `FASTFETCH_RAN=1`
+- [Security & Scanning](wiki/Security-and-Scanning.md) - `blood-scanner` score, FFI boundaries, update check, and reporting
 
 ## License
 
