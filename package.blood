@@ -3,6 +3,7 @@ Package {
     version: "0.1.4"
     toolchain: "0.0.28"
     entry: "bloodshell.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     ffi: Ffi {
         symbols: [
             "bs_wl_open",
