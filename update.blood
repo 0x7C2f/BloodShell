@@ -1,0 +1,218 @@
+namespace bloodshell
+
+pub const VERSION: str = "0.1.0"
+const UPDATE_API_URL: str = "https://api.github.com/repos/0x7C2f/bloodshell/releases/latest"
+const UPDATE_RELEASES_URL: str = "https://github.com/0x7C2f/bloodshell/releases/latest"
+const UPDATE_CACHE_TTL_NS: u64 = 24u64 * 60u64 * 60u64 * 1000000000u64
+
+priv fn strip_version_prefix(v: str) -> str {
+    let t = v.trim()
+    if t.starts_with("v") || t.starts_with("V") {
+        return t[1u64..t.len()].clone()
+    }
+    t.clone()
+}
+
+pub fn parse_version(v: str) -> Option<(u64, u64, u64)> {
+    let raw = strip_version_prefix(v)
+    let dash = raw.find("-") catch { NotFound => raw.len() }
+    let core = raw[0u64..dash].clone()
+    let parts = core.split(".")
+    if parts.len() != 3u64 {
+        return .None
+    }
+    let major = std.num.parse_u64(parts[0u64]) catch {
+        Malformed { .. } => return .None
+        std.Overflow => return .None
+    }
+    let minor = std.num.parse_u64(parts[1u64]) catch {
+        Malformed { .. } => return .None
+        std.Overflow => return .None
+    }
+    let patch = std.num.parse_u64(parts[2u64]) catch {
+        Malformed { .. } => return .None
+        std.Overflow => return .None
+    }
+    .Some((major, minor, patch))
+}
+
+pub fn is_newer(candidate: str, current: str) -> bool {
+    let (amaj, amin, apat) = match parse_version(candidate) {
+        .Some(v) => v
+        .None => return false
+    }
+    let (bmaj, bmin, bpat) = match parse_version(current) {
+        .Some(v) => v
+        .None => return false
+    }
+    if amaj != bmaj {
+        return amaj > bmaj
+    }
+    if amin != bmin {
+        return amin > bmin
+    }
+    apat > bpat
+}
+
+pub fn parse_latest_tag(body: str) -> Option<str> {
+    let needle = "\"tag_name\""
+    let key_at = body.find(needle) catch { NotFound => return .None }
+    let after_key = key_at + needle.len()
+    let colon_rel = body[after_key..body.len()].find(":") catch { NotFound => return .None }
+    let value_at = after_key + colon_rel + 1u64
+    let rest = body[value_at..body.len()].trim()
+    if !rest.starts_with("\"") {
+        return .None
+    }
+    let inside = rest[1u64..rest.len()]
+    let quote_rel = inside.find("\"") catch { NotFound => return .None }
+    let tag = inside[0u64..quote_rel].trim()
+    if parse_version(tag) is .None {
+        return .None
+    }
+    .Some(tag.clone())
+}
+
+pub fn format_update_banner(latest: str) -> str {
+    if !is_newer(latest, VERSION) {
+        return ""
+    }
+    let e = std.text.from_scalar(27u32)
+    let gold = "$e[38;2;253;224;71m"
+    let blue = "$e[38;2;147;197;253m"
+    let dim = "$e[38;2;160;160;170m"
+    let rst = "$e[0m"
+    let shown = strip_version_prefix(latest)
+    "${gold}▲ Update available: v${shown}${rst} ${dim}(current v${VERSION})${rst}\r\n${blue}  ${UPDATE_RELEASES_URL}${rst}\r\n\r\n"
+}
+
+priv fn fetch_latest_tag() -> Option<str> needs { http.Client } {
+    let req = http.ClientRequest.get(UPDATE_API_URL)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 400u64,
+            headers_ms: 500u64,
+            total_ms: 800u64,
+            idle_ms: 400u64,
+        })
+        .with_max_response_bytes(65536u64)
+    let req = req.with_header("User-Agent", "bloodshell/${VERSION}") catch {
+        http.InvalidHeader.EmptyName => return .None
+        http.InvalidHeader.BadNameByte { .. } => return .None
+        http.InvalidHeader.BadValueByte { .. } => return .None
+        http.InvalidHeader.EmptyBearerToken => return .None
+    }
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { .. } => return .None
+        http.ClientError.Response { .. } => return .None
+    }
+    if resp.status < 200u16 || resp.status > 299u16 {
+        return .None
+    }
+    let body = resp.text() catch {
+        http.ClientError.Request { .. } => return .None
+        http.ClientError.Response { .. } => return .None
+    }
+    parse_latest_tag(body)
+}
+
+priv fn update_cache_path(home_dir: str) -> str {
+    std.path.join(std.path.join(home_dir, ".bs"), "update.cache")
+}
+
+priv fn read_update_cache(home_dir: str) -> Option<(u64, str)> needs { std.sys.Fs } {
+    if home_dir.is_empty() {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(update_cache_path(home_dir)) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let lines = text.lines()
+    if lines.len() < 2u64 {
+        return .None
+    }
+    let checked = std.num.parse_u64(lines[0u64].trim()) catch {
+        Malformed { .. } => return .None
+        std.Overflow => return .None
+    }
+    .Some((checked, lines[1u64].trim().clone()))
+}
+
+priv fn write_update_cache(home_dir: str, checked_ns: u64, tag: str) needs { std.sys.Fs } {
+    if home_dir.is_empty() {
+        return
+    }
+    let dir = std.path.join(home_dir, ".bs")
+    let _ = std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { .. } => return
+    }
+    let _ = std.sys.write_text(update_cache_path(home_dir), "${checked_ns}\n${tag}\n") catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+pub fn update_banner(home_dir: str) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if home_dir.is_empty() {
+        return ""
+    }
+    let now_ns = std.sys.Clock.now()
+    let latest = ""
+    let refresh = true
+    match read_update_cache(home_dir) {
+        .Some(entry) => {
+            let (checked_ns, cached_tag) = entry
+            latest = cached_tag
+            if now_ns >= checked_ns && now_ns - checked_ns < UPDATE_CACHE_TTL_NS {
+                refresh = false
+            }
+        }
+        .None => {}
+    }
+    if refresh {
+        match fetch_latest_tag() {
+            .Some(tag) => {
+                latest = tag
+            }
+            .None => {}
+        }
+        write_update_cache(home_dir, now_ns, latest)
+    }
+    if !latest.is_empty() && is_newer(latest, VERSION) {
+        return format_update_banner(latest)
+    }
+    ""
+}
+
+test "version comparison handles tags and components" {
+    assert is_newer("v0.2.0", "0.1.0")
+    assert is_newer("0.1.10", "0.1.2")
+    assert !is_newer("v0.1.0", "0.1.0")
+    assert !is_newer("v0.0.9", "0.1.0")
+    assert !is_newer("not-a-version", "0.1.0")
+    assert parse_version("v1.2.3-rc1") is .Some((1u64, 2u64, 3u64))
+}
+
+test "github release tag is parsed" {
+    let body = r#"{"url":"https://api.github.com/repos/0x7C2f/bloodshell/releases/1","tag_name": "v0.2.0","name":"BloodShell v0.2.0"}"#
+    assert parse_latest_tag(body) is .Some("v0.2.0")
+    assert parse_latest_tag("{}") is .None
+    assert parse_latest_tag("{\"tag_name\": \"bad\"}") is .None
+}
+
+test "update banner includes versions and release link" {
+    let banner = format_update_banner("v0.2.0")
+    assert banner.contains("Update available: v0.2.0")
+    assert banner.contains("current v0.1.0")
+    assert banner.contains("github.com/0x7C2f/bloodshell/releases/latest")
+    assert format_update_banner("0.1.0").is_empty()
+}
+
+test "latest release is fetched through the http client" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/0x7C2f/bloodshell/releases/latest", 200u16, r#"{"tag_name": "v0.2.0"}"#)
+        match fetch_latest_tag() {
+            .Some(tag) => assert tag == "v0.2.0"
+            .None => assert false
+        }
+    }
+}

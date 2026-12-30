@@ -126,6 +126,7 @@ pub fn expand_tilde(path: str, home_dir: str) -> str {
 }
 
 pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
+    let home_dir = base.cwd.clone()
     let cfg = base
     let i: u64 = 0u64
     while i < args.len() {
@@ -151,10 +152,10 @@ pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
             cfg.title = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--cwd" && i + 1u64 < args.len() {
-            cfg.cwd = expand_tilde(args[i + 1u64], cfg.cwd)
+            cfg.cwd = expand_tilde(args[i + 1u64], home_dir)
             i += 2u64
         } else if a == "--config" && i + 1u64 < args.len() {
-            cfg.config_path = expand_tilde(args[i + 1u64], cfg.cwd)
+            cfg.config_path = expand_tilde(args[i + 1u64], home_dir)
             i += 2u64
         } else if a == "--font" && i + 1u64 < args.len() {
             cfg.font = args[i + 1u64].clone()
@@ -210,7 +211,7 @@ pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
 
 pub fn help_text() -> str {
     """
-    bs (BloodShell 0.1.0) - native GPU terminal emulator
+    bs (BloodShell ${VERSION}) - native GPU terminal emulator
 
     Usage:
       bs [options]
@@ -222,7 +223,7 @@ pub fn help_text() -> str {
       -c <command>                    Run command via shell -c
       --cwd <dir>                     Initial working directory
       --title <title>                 Initial window title
-      --config <path>                 Config file (default: ~/.bsrc or ~/.bs/config)
+      --config <path>                 Config file (default: ~/.config/bloodshell/config, ~/.bsrc, or ~/.bs/config)
       --font <name>                   Primary monospace font family
       --font-size <pt>                Font size in points (6-48, default: 13)
       --shell                         Run built-in Blood shell (bsh) in this terminal
@@ -342,24 +343,126 @@ pub fn parse_config_text(text: str, home_dir: str, move base: BsConfig) -> BsCon
     cfg
 }
 
-pub fn load_config(home_dir: str, fallback_shell: str, explicit_path: str) -> BsConfig needs { std.sys.Fs } {
-    let base = default_config(fallback_shell, home_dir)
+priv fn resolve_config_dir(home_dir: str, xdg_config_home: str) -> str {
+    if !xdg_config_home.is_empty() && xdg_config_home.starts_with("/") {
+        return std.path.join(xdg_config_home, "bloodshell")
+    }
+    std.path.join(std.path.join(home_dir, ".config"), "bloodshell")
+}
+
+pub fn config_dir(home_dir: str) -> str needs { std.sys.Env } {
+    let xdg_home = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    resolve_config_dir(home_dir, xdg_home)
+}
+
+pub struct ConfigStamp {
+    path: str
+    modified_ns: i64
+    changed_ns: i64
+    len: u64
+    inode: u64
+    inode_hi: u64
+    dev: u64
+}
+
+pub fn config_stamp_eq(a: ConfigStamp, b: ConfigStamp) -> bool {
+    a.path == b.path
+        && a.modified_ns == b.modified_ns
+        && a.changed_ns == b.changed_ns
+        && a.len == b.len
+        && a.inode == b.inode
+        && a.inode_hi == b.inode_hi
+        && a.dev == b.dev
+}
+
+priv struct ConfigLoadOpts {
+    home_dir: str
+    xdg_config_home: str
+    fallback_shell: str
+    explicit_path: str
+}
+
+priv fn resolve_active_config_path_with(home_dir: str, xdg_config_home: str, explicit_path: str) -> str needs { std.sys.Fs } {
+    let xdg_dir = resolve_config_dir(home_dir, xdg_config_home)
+    let xdg_cfg_path = std.path.join(xdg_dir, "config")
+    let xdg_alt_path = std.path.join(xdg_dir, "bloodshell.conf")
     let rc_path = std.path.join(home_dir, ".bsrc")
     let dir_cfg_path = std.path.join(std.path.join(home_dir, ".bs"), "config")
-    let path = if !explicit_path.is_empty() {
-        explicit_path.clone()
+    if !explicit_path.is_empty() {
+        if explicit_path.ends_with("/") {
+            std.path.join(explicit_path, "config")
+        } else {
+            explicit_path.clone()
+        }
+    } else if std.sys.Fs.exists(xdg_cfg_path) catch { std.sys.IoError { .. } => false } {
+        xdg_cfg_path
+    } else if std.sys.Fs.exists(xdg_alt_path) catch { std.sys.IoError { .. } => false } {
+        xdg_alt_path
     } else if std.sys.Fs.exists(rc_path) catch { std.sys.IoError { .. } => false } {
         rc_path
     } else if std.sys.Fs.exists(dir_cfg_path) catch { std.sys.IoError { .. } => false } {
         dir_cfg_path
     } else {
+        ""
+    }
+}
+
+priv fn empty_config_stamp() -> ConfigStamp {
+    ConfigStamp {
+        path: "",
+        modified_ns: 0i64,
+        changed_ns: 0i64,
+        len: 0u64,
+        inode: 0u64,
+        inode_hi: 0u64,
+        dev: 0u64,
+    }
+}
+
+priv fn config_stamp_with(home_dir: str, xdg_config_home: str, explicit_path: str) -> ConfigStamp needs { std.sys.Fs } {
+    let path = resolve_active_config_path_with(home_dir, xdg_config_home, explicit_path)
+    if path.is_empty() {
+        return empty_config_stamp()
+    }
+    let target = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    let st = std.sys.Fs.stat(target) catch { std.sys.IoError { .. } => return empty_config_stamp() }
+    ConfigStamp {
+        path: target,
+        modified_ns: st.modified.ns,
+        changed_ns: st.changed.ns,
+        len: st.len,
+        inode: st.inode,
+        inode_hi: st.inode_hi,
+        dev: st.dev,
+    }
+}
+
+pub fn config_stamp(home_dir: str, explicit_path: str) -> ConfigStamp needs { std.sys.Fs, std.sys.Env } {
+    let xdg_home = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    config_stamp_with(home_dir, xdg_home, explicit_path)
+}
+
+priv fn load_config_with(opts: ConfigLoadOpts) -> BsConfig needs { std.sys.Fs } {
+    let base = default_config(opts.fallback_shell, opts.home_dir)
+    let path = resolve_active_config_path_with(opts.home_dir, opts.xdg_config_home, opts.explicit_path)
+    if path.is_empty() {
         return base
     }
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => return base
         std.Malformed { .. } => return base
     }
-    parse_config_text(text, home_dir, move base)
+    parse_config_text(text, opts.home_dir, move base)
+}
+
+pub fn load_config(home_dir: str, fallback_shell: str, explicit_path: str) -> BsConfig needs { std.sys.Fs, std.sys.Env } {
+    let xdg_home = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    load_config_with(ConfigLoadOpts {
+        home_dir: home_dir.clone(),
+        xdg_config_home: xdg_home,
+        fallback_shell: fallback_shell.clone(),
+        explicit_path: explicit_path.clone(),
+    })
 }
 
 pub fn pick_shell() -> str needs { std.sys.Env } {
@@ -374,6 +477,92 @@ pub fn pick_home() -> str needs { std.sys.Env } {
         return h
     }
     "/"
+}
+
+test "resolve_config_dir honors XDG_CONFIG_HOME and defaults to ~/.config" {
+    assert resolve_config_dir("/home/u", "") == "/home/u/.config/bloodshell"
+    assert resolve_config_dir("/home/u", "relative") == "/home/u/.config/bloodshell"
+    assert resolve_config_dir("/home/u", "/tmp/xdg") == "/tmp/xdg/bloodshell"
+}
+
+test "load_config_with reads .bsrc and .config/bloodshell/config with precedence" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/u/.config/bloodshell") catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.make_dir_all("/home/u/.bs") catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.make_dir_all("/xdg/bloodshell") catch { std.sys.IoError { .. } => assert false }
+
+        // Defaults when no config file exists.
+        let c0 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "", fallback_shell: "/bin/sh", explicit_path: "" })
+        assert c0.theme == "blood"
+        assert c0.width == 960.0
+
+        // Falls back to ~/.bs/config when neither XDG config nor ~/.bsrc exists.
+        std.sys.write_text("/home/u/.bs/config", "theme=dark\nwidth=800\n") catch { std.sys.IoError { .. } => assert false }
+        let c1 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "", fallback_shell: "/bin/sh", explicit_path: "" })
+        assert c1.theme == "dark"
+        assert c1.width == 800.0
+
+        // Reads ~/.bsrc when ~/.config/bloodshell/config does not exist.
+        std.sys.write_text("/home/u/.bsrc", "theme=light\nwidth=1100\n") catch { std.sys.IoError { .. } => assert false }
+        let c2 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "", fallback_shell: "/bin/sh", explicit_path: "" })
+        assert c2.theme == "light"
+        assert c2.width == 1100.0
+
+        // Prefers ~/.config/bloodshell/config over ~/.bsrc when both exist.
+        std.sys.write_text("/home/u/.config/bloodshell/config", "theme=blood\nwidth=1280\n") catch { std.sys.IoError { .. } => assert false }
+        let c3 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "", fallback_shell: "/bin/sh", explicit_path: "" })
+        assert c3.theme == "blood"
+        assert c3.width == 1280.0
+
+        // Honors absolute XDG_CONFIG_HOME when set.
+        std.sys.write_text("/xdg/bloodshell/config", "theme=dark\nwidth=1440\n") catch { std.sys.IoError { .. } => assert false }
+        let c4 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "/xdg", fallback_shell: "/bin/sh", explicit_path: "" })
+        assert c4.theme == "dark"
+        assert c4.width == 1440.0
+
+        // Explicit --config path overrides defaults (including directory with trailing slash).
+        let c5 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "", fallback_shell: "/bin/sh", explicit_path: "/home/u/.bsrc" })
+        assert c5.theme == "light"
+        assert c5.width == 1100.0
+        let c6 = load_config_with(ConfigLoadOpts { home_dir: "/home/u", xdg_config_home: "", fallback_shell: "/bin/sh", explicit_path: "/xdg/bloodshell/" })
+        assert c6.theme == "dark"
+        assert c6.width == 1440.0
+    }
+}
+
+test "config_stamp_with detects edits, file creation, and removal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/u/.config/bloodshell") catch { std.sys.IoError { .. } => assert false }
+
+        let s0 = config_stamp_with("/home/u", "", "")
+        assert s0.path == ""
+
+        std.sys.write_text("/home/u/.bsrc", "theme=light\n") catch { std.sys.IoError { .. } => assert false }
+        let s1 = config_stamp_with("/home/u", "", "")
+        assert s1.path == "/home/u/.bsrc"
+        assert !config_stamp_eq(s0, s1)
+
+        // Unchanged file keeps the same stamp.
+        let s1_again = config_stamp_with("/home/u", "", "")
+        assert config_stamp_eq(s1, s1_again)
+
+        // Editing ~/.bsrc changes its stamp (length / inode).
+        std.sys.write_text("/home/u/.bsrc", "theme=dark\nfont_size=16\n") catch { std.sys.IoError { .. } => assert false }
+        let s2 = config_stamp_with("/home/u", "", "")
+        assert !config_stamp_eq(s1, s2)
+
+        // Creating higher-priority ~/.config/bloodshell/config switches active path.
+        std.sys.write_text("/home/u/.config/bloodshell/config", "theme=blood\n") catch { std.sys.IoError { .. } => assert false }
+        let s3 = config_stamp_with("/home/u", "", "")
+        assert s3.path == "/home/u/.config/bloodshell/config"
+        assert !config_stamp_eq(s2, s3)
+
+        // Removing ~/.config/bloodshell/config falls back to ~/.bsrc.
+        std.sys.Fs.remove("/home/u/.config/bloodshell/config") catch { std.sys.IoError { .. } => assert false }
+        let s4 = config_stamp_with("/home/u", "", "")
+        assert s4.path == "/home/u/.bsrc"
+        assert !config_stamp_eq(s3, s4)
+    }
 }
 
 test "parse_config_text reads .bsrc keys" {

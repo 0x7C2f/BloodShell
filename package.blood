@@ -1,12 +1,13 @@
 Package {
     name: "bloodshell"
     version: "0.1.0"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     entry: "bloodshell.main"
     ffi: Ffi {
         symbols: [
             "bs_wl_open",
             "bs_wl_close",
+            "bs_wl_reload_font",
             "bs_wl_wait_event",
             "bs_wl_poll_key",
             "bs_wl_poll_click",
@@ -48,12 +49,14 @@ Package {
             c_flags: [
                 "-std=c11",
                 "-I/usr/include/freetype2",
+                "-I/usr/include/harfbuzz",
             ]
             libs: [
                 "wayland-client",
                 "xkbcommon",
                 "freetype",
                 "fontconfig",
+                "harfbuzz",
                 "m",
             ]
         }
@@ -62,13 +65,13 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
         Dep { name: "vt", source: .Blood }
     ]
     grants: [
-        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

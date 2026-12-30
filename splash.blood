@@ -271,7 +271,7 @@ priv fn info_lines(shell_bin: str, use_gpu_cache: bool) -> Vec<str> needs { std.
     out.push("")
     out.push("${r}── SESSION ─────────────────────────$rst")
     out.push("${r}UPTIME$rst  $t$uptime$rst")
-    out.push("${r}TERM$rst    ${t}bs 0.1.0$rst")
+    out.push("${r}TERM$rst    ${t}bs ${VERSION}$rst")
     out.push("")
     out.push("$e[38;2;39;39;42m●$rst $e[38;2;220;38;38m●$rst $e[38;2;134;239;172m●$rst $e[38;2;253;224;71m●$rst $e[38;2;147;197;253m●$rst $e[38;2;244;114;182m●$rst $e[38;2;103;232;249m●$rst $e[38;2;244;244;245m●$rst")
     out

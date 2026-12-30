@@ -374,7 +374,7 @@
 
     <section id="install">
       <h2>Install</h2>
-      <p class="section-desc">Requires Linux x86_64, the <code>blood</code> compiler (<code>0.0.26</code>+), Clang, a Vulkan driver, and Wayland/XCB/FreeType/HarfBuzz/Fontconfig dev packages.</p>
+      <p class="section-desc">Requires Linux x86_64, the <code>blood</code> compiler (<code>0.0.28</code>+), Clang, a Vulkan driver, and Wayland/XCB/FreeType/HarfBuzz/Fontconfig dev packages.</p>
 
       <div class="code-card">
         <div class="code-head">
@@ -420,18 +420,20 @@ bs --cwd ~/projects --title Dev --theme blood --size 1280x720'>Copy</button>
 
     <section id="config">
       <h2>Configuration</h2>
-      <p class="section-desc">BloodShell reads <code>~/.bsrc</code> first, falling back to <code>~/.bs/config</code>.</p>
+      <p class="section-desc">BloodShell reads the first existing config: <code>$XDG_CONFIG_HOME/bloodshell/config</code> (default <code>~/.config/bloodshell/config</code>), <code>~/.config/bloodshell/bloodshell.conf</code>, <code>~/.bsrc</code>, then <code>~/.bs/config</code> (or override with <code>--config &lt;path&gt;</code>).</p>
       <div class="code-card">
         <div class="code-head">
-          <span>~/.bsrc</span>
+          <span>~/.config/bloodshell/config</span>
           <button class="copy-btn" data-copy="font=FiraCode Nerd Font Mono
+font_size=13
 theme=blood
 width=960
 height=600">Copy</button>
         </div>
-        <pre><span class="hl-c"># BloodShell configuration (~/.bsrc, or ~/.bs/config)</span>
+        <pre><span class="hl-c"># BloodShell configuration (~/.config/bloodshell/config, ~/.bsrc, or ~/.bs/config)</span>
 <span class="hl-c"># shell=/bin/bash</span>
 font=FiraCode Nerd Font Mono
+font_size=13
 theme=blood
 width=960
 height=600</pre>

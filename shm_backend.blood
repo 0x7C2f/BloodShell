@@ -13,6 +13,13 @@ extern service BsWl {
         use_font_cache: i32,
     ) -> i32 = "bs_wl_open"
     fn close() = "bs_wl_close"
+    fn reload_font(
+        font: std.ffi.CStr,
+        font_size: f64,
+        pad_x: i32,
+        pad_y: i32,
+        use_font_cache: i32,
+    ) -> i32 = "bs_wl_reload_font"
     fn wait_event(pty_fd: i32, timeout_ms: i32) -> i32 = "bs_wl_wait_event"
     fn poll_key(mut out: [u8], cap: i32) -> i32 = "bs_wl_poll_key"
     fn poll_click(mut out_col: i32, mut out_row: i32, mut out_ctrl: i32) -> i32 = "bs_wl_poll_click"
@@ -157,9 +164,7 @@ priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { Bs
             if st.has_attr(vt.ATTR_REVERSE) { flags = flags | 8u32 }
             if st.has_attr(vt.ATTR_STRIKE) { flags = flags | 16u32 }
             if has_bg { flags = flags | 32u32 }
-            if cp > 32u32 || flags != 0u32 {
-                BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, bg, flags)
-            }
+            BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, bg, flags)
         }
     }
     let cur = term.cursor()
@@ -179,11 +184,20 @@ priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { Bs
     BsWl.end_frame()
 }
 
+pub struct ShmReloadCtx {
+    home_dir: str
+    fallback_shell: str
+    explicit_config_path: str
+    raw_args: Vec<str>
+}
+
 pub fn run_shm_shell(
-    cfg: BsConfig,
+    move cfg: BsConfig,
     program: str,
     show_splash: bool,
-    term_theme: ui.terminal.Theme,
+    move term_theme: ui.terminal.Theme,
+    update_notice: str,
+    reload_ctx: ShmReloadCtx,
 ) -> u8 needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let est_cw: i32 = (cfg.font_size.to_f64() * 0.65).to_i32() + 1i32
     let est_ch: i32 = (cfg.font_size.to_f64() * 1.35).to_i32() + 2i32
@@ -254,7 +268,7 @@ pub fn run_shm_shell(
         .Some(p0) => {
             if rows != est_rows || cols != est_cols {
                 p0.resize(pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
-                    std.sys.IoError { .. } => {}
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
                 }
             }
             p0
@@ -282,18 +296,70 @@ pub fn run_shm_shell(
     if show_splash {
         term.feed_str(startup_banner_with(program, cfg.gpu_cache))
     }
+    if !update_notice.is_empty() {
+        term.feed_str(update_notice)
+    }
 
         let pty_buf = std.bytes.Bytes.with_capacity(262144u64)
         let key_buf = Vec.filled(64u64, 0u8)
         let events: Vec<vt.Event> = []
+        let cur_cfg = cfg
+        let cur_theme = term_theme
+        let cfg_stamp = config_stamp(reload_ctx.home_dir, reload_ctx.explicit_config_path)
+        let last_cfg_check_ns: u64 = std.sys.Clock.now()
         let running: bool = true
         let dirty: bool = true
         let last_render_ns: u64 = 0u64
 
         while running && !p.is_eof() {
             let now_ns = std.sys.Clock.now()
+            if now_ns - last_cfg_check_ns >= 250000000u64 {
+                last_cfg_check_ns = now_ns
+                let next_stamp = config_stamp(reload_ctx.home_dir, reload_ctx.explicit_config_path)
+                if !config_stamp_eq(next_stamp, cfg_stamp) {
+                    cfg_stamp = next_stamp
+                    let rcfg_file = load_config(reload_ctx.home_dir, reload_ctx.fallback_shell, reload_ctx.explicit_config_path)
+                    let rcfg = parse_args(reload_ctx.raw_args.view_of(), move rcfg_file)
+                    cur_theme = resolve_theme(rcfg)
+                    if rcfg.cursor_shape != cur_cfg.cursor_shape || rcfg.cursor_blink != cur_cfg.cursor_blink {
+                        term.feed_str(cursor_style_seq(rcfg.cursor_shape, rcfg.cursor_blink))
+                    }
+                    if rcfg.font != cur_cfg.font
+                        || rcfg.font_size != cur_cfg.font_size
+                        || rcfg.pad_x != cur_cfg.pad_x
+                        || rcfg.pad_y != cur_cfg.pad_y
+                    {
+                        let _ = provide { std.mem.Arena } {
+                            let cfont = std.ffi.CStr.from_str(rcfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
+                            BsWl.reload_font(
+                                cfont,
+                                rcfg.font_size.to_f64(),
+                                rcfg.pad_x.to_i32(),
+                                rcfg.pad_y.to_i32(),
+                                if rcfg.font_cache { 1i32 } else { 0i32 },
+                            )
+                        }
+                        let (nr, nc) = shm_grid_size(
+                            BsWl.win_w(),
+                            BsWl.win_h(),
+                            BsWl.cell_w(),
+                            BsWl.cell_h(),
+                            BsWl.pad_x(),
+                            BsWl.pad_y(),
+                        )
+                        if nr != term.rows() || nc != term.cols() {
+                            term.resize(nr, nc)
+                            p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
+                                std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                            }
+                        }
+                    }
+                    cur_cfg = rcfg
+                    dirty = true
+                }
+            }
             if dirty && (last_render_ns == 0u64 || now_ns - last_render_ns >= 8000000u64) {
-                render_shm_frame(term, term_theme)
+                render_shm_frame(term, cur_theme)
                 last_render_ns = std.sys.Clock.now()
                 dirty = false
             }
@@ -316,7 +382,7 @@ pub fn run_shm_shell(
                 if nr != term.rows() || nc != term.cols() {
                     term.resize(nr, nc)
                     p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
-                        std.sys.IoError { .. } => {}
+                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
                     }
                     dirty = true
                 }
@@ -394,7 +460,7 @@ pub fn run_shm_shell(
                                     }
                                 }
                                 .Reply(b) => {
-                                    p.write_all(b.view_of()) catch { std.sys.IoError { .. } => {} }
+                                    p.write_all(b.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty reply failed") }
                                 }
                                 _ => {}
                             }
@@ -402,7 +468,7 @@ pub fn run_shm_shell(
                     }
                 }
             } else if dirty {
-                render_shm_frame(term, term_theme)
+                render_shm_frame(term, cur_theme)
                 last_render_ns = std.sys.Clock.now()
                 dirty = false
             }
