@@ -21,6 +21,8 @@ BloodShell uses **zero** `std.sys.Process` subprocess calls (all startup splash 
 - **`FFI_DEP` ×3 (`ui`, `ui.terminal`, `pty`)** - native Wayland/Xorg/`wgpu-native` windowing, terminal rendering, and pseudo-terminal creation require `allow_ffi: true`.
 - **`LIBC_BYPASS` ×3 & `FFI_SELF`** - `ui.terminal.LocalSession` (backed by `pty.PtySys`) requires `std.os.Libc` to be declared in `package.blood` and provided by `main`.
 
+In addition, `update.blood` uses the `http` and `tls` packages on interactive startup to fetch the latest GitHub release over HTTPS (cached for 24 hours in `~/.bs/update.cache`).
+
 ## Reporting Vulnerabilities
 
-See [`SECURITY.md`](https://github.com/0x7C2f/bloodshell/blob/main/SECURITY.md) - please report security issues privately via [GitHub Security Advisories](https://github.com/0x7C2f/bloodshell/security/advisories/new).
+See [`SECURITY.md`](https://github.com/0x7C2f/BloodShell/blob/main/SECURITY.md) - please report security issues privately via [GitHub Security Advisories](https://github.com/0x7C2f/BloodShell/security/advisories/new).

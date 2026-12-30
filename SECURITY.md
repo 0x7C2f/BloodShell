@@ -3,7 +3,7 @@
 ## Reporting a Vulnerability
 
 If you find a security issue in BloodShell, please report it privately using
-[GitHub Security Advisories](https://github.com/0x7C2f/bloodshell/security/advisories/new)
+[GitHub Security Advisories](https://github.com/0x7C2f/BloodShell/security/advisories/new)
 or by opening a minimal issue if the bug is non-sensitive.
 
 Please include:

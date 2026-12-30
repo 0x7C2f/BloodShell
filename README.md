@@ -6,7 +6,7 @@
 
 A minimal native GPU terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
 
-**Website:** https://0x7c2f.github.io/bloodshell/ · **Docs:** https://github.com/0x7C2f/bloodshell/wiki
+**Website:** https://0x7c2f.github.io/BloodShell/ · **Docs:** https://github.com/0x7C2f/BloodShell/wiki
 
 ## Features
 
@@ -40,8 +40,8 @@ Package page: https://aur.archlinux.org/packages/bloodshell-git
 ### Install Script
 
 ```sh
-git clone https://github.com/0x7C2f/bloodshell.git
-cd bloodshell
+git clone https://github.com/0x7C2f/BloodShell.git
+cd BloodShell
 ./install.sh
 ```
 
@@ -152,7 +152,7 @@ height=600
 │   ├── changelog.html                  # On-site Changelog viewer
 │   ├── logo.ascii                      # Startup ASCII logo
 │   └── logo.jpeg                       # Project logo
-├── wiki/                               # Wiki Markdown sources (synced to docs/wiki.html)
+├── wiki/                               # Wiki Markdown sources (synced to docs/wiki.html & GitHub Wiki; README.md is Home)
 └── packaging/aur/
     ├── bloodshell-bin/                 # Prebuilt binary AUR package
     └── bloodshell-git/                 # Arch Linux AUR build script
