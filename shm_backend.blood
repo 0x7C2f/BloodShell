@@ -345,50 +345,54 @@ pub fn run_shm_shell(
         while running && !p.is_eof() {
             let now_ns = std.sys.Clock.now()
             BsWl.set_alt_screen(if term.is_alt_screen() { 1i32 } else { 0i32 })
-            if now_ns - last_cfg_check_ns >= 250000000u64 {
-                last_cfg_check_ns = now_ns
-                let next_stamp = config_stamp(reload_ctx.home_dir, reload_ctx.explicit_config_path)
-                if !config_stamp_eq(next_stamp, cfg_stamp) {
-                    cfg_stamp = next_stamp
-                    let rcfg_file = load_config(reload_ctx.home_dir, reload_ctx.fallback_shell, reload_ctx.explicit_config_path)
-                    let rcfg = parse_args(reload_ctx.raw_args.view_of(), move rcfg_file)
-                    cur_theme = resolve_theme(rcfg)
-                    if rcfg.cursor_shape != cur_cfg.cursor_shape || rcfg.cursor_blink != cur_cfg.cursor_blink {
-                        term.feed_str(cursor_style_seq(rcfg.cursor_shape, rcfg.cursor_blink))
-                    }
-                    if rcfg.font != cur_cfg.font
-                        || rcfg.font_size != cur_cfg.font_size
-                        || rcfg.pad_x != cur_cfg.pad_x
-                        || rcfg.pad_y != cur_cfg.pad_y
-                    {
-                        let _ = provide { std.mem.Arena } {
-                            let cfont = std.ffi.CStr.from_str(rcfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
-                            BsWl.reload_font(
-                                cfont,
-                                rcfg.font_size.to_f64(),
-                                rcfg.pad_x.to_i32(),
-                                rcfg.pad_y.to_i32(),
-                                if rcfg.font_cache { 1i32 } else { 0i32 },
-                            )
-                        }
-                        let (nr, nc) = shm_grid_size(
-                            BsWl.win_w(),
-                            BsWl.win_h(),
-                            BsWl.cell_w(),
-                            BsWl.cell_h(),
-                            BsWl.pad_x(),
-                            BsWl.pad_y(),
-                        )
-                        if nr != term.rows() || nc != term.cols() {
-                            term.resize(nr, nc)
-                            p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
-                                std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                            }
-                        }
-                    }
-                    cur_cfg = rcfg
-                    dirty = true
+            let (next_last_cfg_check_ns, next_cfg_stamp, maybe_new_cfg) = config_reload_check(
+                last_cfg_check_ns,
+                now_ns,
+                move cfg_stamp,
+                reload_ctx.home_dir,
+                reload_ctx.fallback_shell,
+                reload_ctx.explicit_config_path,
+                reload_ctx.raw_args.view_of(),
+            )
+            last_cfg_check_ns = next_last_cfg_check_ns
+            cfg_stamp = next_cfg_stamp
+            if maybe_new_cfg is .Some(rcfg) {
+                cur_theme = resolve_theme(rcfg)
+                if rcfg.cursor_shape != cur_cfg.cursor_shape || rcfg.cursor_blink != cur_cfg.cursor_blink {
+                    term.feed_str(cursor_style_seq(rcfg.cursor_shape, rcfg.cursor_blink))
                 }
+                if rcfg.font != cur_cfg.font
+                    || rcfg.font_size != cur_cfg.font_size
+                    || rcfg.pad_x != cur_cfg.pad_x
+                    || rcfg.pad_y != cur_cfg.pad_y
+                {
+                    let _ = provide { std.mem.Arena } {
+                        let cfont = std.ffi.CStr.from_str(rcfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
+                        BsWl.reload_font(
+                            cfont,
+                            rcfg.font_size.to_f64(),
+                            rcfg.pad_x.to_i32(),
+                            rcfg.pad_y.to_i32(),
+                            if rcfg.font_cache { 1i32 } else { 0i32 },
+                        )
+                    }
+                    let (nr, nc) = shm_grid_size(
+                        BsWl.win_w(),
+                        BsWl.win_h(),
+                        BsWl.cell_w(),
+                        BsWl.cell_h(),
+                        BsWl.pad_x(),
+                        BsWl.pad_y(),
+                    )
+                    if nr != term.rows() || nc != term.cols() {
+                        term.resize(nr, nc)
+                        p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
+                            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                        }
+                    }
+                }
+                cur_cfg = rcfg
+                dirty = true
             }
             if dirty && (last_render_ns == 0u64 || now_ns - last_render_ns >= 8000000u64) {
                 render_shm_frame(term, cur_theme)

@@ -256,6 +256,29 @@ priv fn sh_prompt() -> str needs { BsSh, std.sys.Env } {
     "$e[1;38;2;220;38;38mλ$e[0m $e[38;2;161;161;170m$shown$e[0m "
 }
 
+// Escape user data before it is embedded in the delimiter-separated spec string
+// passed to bs_sh_exec_pipeline.  The spec uses \x1f (arg sep), \x1e (cmd sep),
+// \x01 (redirect marker prefix) as protocol bytes, with \x02 (STX) as the escape
+// char.  Escape the escape char first so a single pass never double-escapes.
+//   \x02 -> \x02\x02   \x01 -> \x02\x01   \x1e -> \x02\x1e   \x1f -> \x02\x1f
+priv fn escape_spec(s: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 2u8 || b == 1u8 || b == 30u8 || b == 31u8 {
+            out.push("\x02")
+            out.push(s[i..(i + 1u64)].clone())
+            i += 1u64
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        out.push(s[i..(i + d.len)].clone())
+        i += d.len
+    }
+    out
+}
+
 priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if args.len() == 0u64 {
         return 0i32
@@ -451,7 +474,7 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
     let spec = ""
     for i in 0u64..args.len() {
         if i > 0u64 { spec.push("\x1f") }
-        spec.push(args[i])
+        spec.push(escape_spec(args[i]))
     }
     provide { std.mem.Arena } {
         let cs = std.ffi.CStr.from_str(spec) catch { std.Malformed { .. } => c"" }
@@ -487,13 +510,13 @@ priv fn sh_exec_pipe_tokens(toks: [str], background: bool, mut st: ShState, raw_
             if !first_arg { spec.push("\x1f") }
             let marker = if t == "\x02>>" { "\x01>>" } else if t == "\x02>" { "\x01>" } else { "\x01<" }
             spec.push(marker)
-            spec.push(toks[i + 1u64])
+            spec.push(escape_spec(toks[i + 1u64]))
             first_arg = false
             i += 2u64
             continue
         }
         if !first_arg { spec.push("\x1f") }
-        spec.push(t)
+        spec.push(escape_spec(t))
         first_arg = false
         i += 1u64
     }
@@ -715,5 +738,28 @@ test "sh_tokenize handles quotes and operators" {
         assert t[1u64] == "hello world"
         assert t[2u64] == "\x02|"
         assert t[5u64] == "\x02&&"
+    }
+}
+
+test "escape_spec escapes spec delimiter bytes" {
+    provide { std.sys.Host } {
+        let input = "a\x1fb\x1ec\x01d\x02e"
+        let escaped = escape_spec(input)
+        assert escaped == "a\x02\x1fb\x02\x1ec\x02\x01d\x02\x02e"
+
+        // Round-trip: stripping every \x02 prefix recovers the original.
+        let stripped = ""
+        let i: u64 = 0u64
+        while i < escaped.len() {
+            let b = escaped.byte(i)
+            if b == 2u8 && i + 1u64 < escaped.len() {
+                stripped.push(escaped[(i + 1u64)..(i + 2u64)].clone())
+                i += 2u64
+                continue
+            }
+            stripped.push(escaped[i..(i + 1u64)].clone())
+            i += 1u64
+        }
+        assert stripped == input
     }
 }

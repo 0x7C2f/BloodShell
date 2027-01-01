@@ -1,62 +1,10 @@
 namespace bloodshell
 
-priv fn initial_grid(w: f32, h: f32, metrics: ui.terminal.CellMetrics) -> vt.GridSize {
+pub fn initial_grid(w: f32, h: f32, metrics: ui.terminal.CellMetrics) -> vt.GridSize {
     let g = metrics.grid_for(w, h)
     let rows: u64 = if g.rows < 2u64 { 24u64 } else { g.rows }
     let cols: u64 = if g.cols < 2u64 { 80u64 } else { g.cols }
     vt.GridSize { rows, cols }
-}
-
-priv fn drain_actions(
-    mut actions: Vec<ui.terminal.PaneAction>,
-    mut session: ui.terminal.LocalSession,
-    mut pane: ui.terminal.PaneState,
-    mut win: ui.Window,
-    now_ns: u64,
-) needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl } {
-    for i in 0u64..actions.len() {
-        let act = actions.get_cloned(i)
-        if act is .Some(a) {
-            match a {
-                .SendBytes(b) => {
-                    let _ = session.send(b.view_of()) catch { std.sys.IoError { .. } => 0u64 }
-                }
-                .ResizePty { size, pixels } => {
-                    session.resize(size, pixels) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
-                }
-                .CopyText(text) => {
-                    let _ = win.clipboard_write(text)
-                }
-                .OpenLink(target) => {
-                    if target is .Url(u) {
-                        open_url_safe(u)
-                    }
-                }
-                .RequestPaste => {
-                    if win.clipboard_read() is .Some(text) {
-                        let nested: Vec<ui.terminal.PaneAction> = []
-                        pane.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut nested)
-                        if nested.len() > 0u64 {
-                            drain_actions(mut nested, mut session, mut pane, mut win, now_ns)
-                        }
-                    }
-                }
-                .TitleChanged(title) => {
-                    if title.len() > 0u64 {
-                        let _ = win.set_title(title)
-                    } else {
-                        let _ = win.set_title("BloodShell")
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    actions.clear()
-}
-
-priv fn draw_pane(pane: ui.terminal.PaneState, mut v: ui.View<()>) {
-    ui.terminal.view_pane(pane, mut v)
 }
 
 priv fn read_ime_text(win: ui.Window, is_commit: bool) -> str needs { ui.WindowHost, std.sys.Stdio } {
@@ -115,7 +63,7 @@ priv fn read_metrics_cache(home_dir: str, key: str) -> Option<ui.terminal.CellMe
     })
 }
 
-priv fn write_metrics_cache(home_dir: str, key: str, m: ui.terminal.CellMetrics) needs { std.sys.Fs, std.sys.Stdio } {
+pub fn write_metrics_cache(home_dir: str, key: str, m: ui.terminal.CellMetrics) needs { std.sys.Fs, std.sys.Stdio } {
     if home_dir.is_empty() {
         return
     }
@@ -130,7 +78,7 @@ priv fn write_metrics_cache(home_dir: str, key: str, m: ui.terminal.CellMetrics)
     }
 }
 
-priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8, pad_x: f32, pad_y: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+pub fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8, pad_x: f32, pad_y: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
     let fallback = ui.terminal.CellMetrics.default_mono()
     let font = ui.Font { scale: 1.0, face, size_pt: font_size_pt, explicit_face: true }
     let sample = std.bytes.of_str("MMMMMMMMMMMMMMMM")
@@ -158,7 +106,7 @@ priv fn measure_mono_metrics(win: ui.Window, font_size_pt: f32, face: u8, pad_x:
     }
 }
 
-priv fn load_mono_faces(mut win: ui.Window, font_name: str) -> (u8, u8) needs { ui.WindowHost } {
+pub fn load_mono_faces(mut win: ui.Window, font_name: str) -> (u8, u8) needs { ui.WindowHost } {
     let bold_slot: u8 = ui.FACE_USER + 1u8
     let loaded_reg = win.font(ui.FACE_USER, font_name, 0u8)
         || win.font(ui.FACE_USER, "FiraCode Nerd Font Mono", 0u8)
@@ -173,7 +121,7 @@ priv fn load_mono_faces(mut win: ui.Window, font_name: str) -> (u8, u8) needs { 
     (mono_face, bold_face)
 }
 
-priv fn apply_pane_style(
+pub fn apply_pane_style(
     mut pane: ui.terminal.PaneState,
     cfg: BsConfig,
     mono_face: u8,
@@ -211,6 +159,263 @@ priv fn print_help_or_version(pre: BsConfig) -> u8 needs { std.sys.Stdio } {
         return 0u8
     }
     2u8
+}
+
+pub struct UiAdapter {
+    win: Option<ui.Window>,
+    scene: Option<ui.Scene<()>>,
+    session: Option<ui.terminal.LocalSession>,
+    pane: Option<ui.terminal.PaneState>,
+    dirty: bool,
+    metrics: ui.terminal.CellMetrics,
+    mono_face: u8,
+    bold_face: u8,
+    cur_w: f32,
+    cur_h: f32,
+    cur_font_size: f32,
+    base_font_size: f32,
+    cur_cfg: BsConfig,
+    cur_grid: vt.GridSize,
+    actions: Vec<ui.terminal.PaneAction>,
+    tracker: ui.terminal.InputTracker,
+    pointer_down: bool,
+    px: f32,
+    py: f32,
+    home_dir: str,
+    start_ns: u64,
+}
+
+impl ShellRenderAdapter for UiAdapter {
+    fn alive(this: UiAdapter) -> bool {
+        match this.win {
+            .Some(w) => {
+                if w.is_open() {
+                    match this.session {
+                        .Some(s) => !s.is_eof(),
+                        .None => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            .None => false,
+        }
+    }
+
+    fn cleanup(move this: UiAdapter) {
+        // No IO here — impl methods cannot declare `needs`.
+        // run_shell_loop handles handle cleanup via take_win/take_session.
+    }
+
+    fn take_win(move this: UiAdapter) -> (UiAdapter, Option<ui.Window>) {
+        (UiAdapter { win: .None, ..this }, this.win)
+    }
+
+    fn put_win(move this: UiAdapter, win: Option<ui.Window>) -> UiAdapter {
+        UiAdapter { win, ..this }
+    }
+
+    fn take_session(move this: UiAdapter) -> (UiAdapter, Option<ui.terminal.LocalSession>) {
+        (UiAdapter { session: .None, ..this }, this.session)
+    }
+
+    fn put_session(move this: UiAdapter, session: Option<ui.terminal.LocalSession>) -> UiAdapter {
+        UiAdapter { session, ..this }
+    }
+
+    fn take_pty(move this: UiAdapter) -> (UiAdapter, Option<pty.Pty>) {
+        (this, .None)
+    }
+
+    fn put_pty(move this: UiAdapter, pty: Option<pty.Pty>) -> UiAdapter {
+        this
+    }
+
+    fn metrics(this: UiAdapter) -> ui.terminal.CellMetrics {
+        this.metrics
+    }
+
+    fn cur_cfg(this: UiAdapter) -> BsConfig {
+        this.cur_cfg
+    }
+
+    fn cur_grid(this: UiAdapter) -> vt.GridSize {
+        this.cur_grid
+    }
+
+    fn cur_w(this: UiAdapter) -> f32 {
+        this.cur_w
+    }
+
+    fn cur_h(this: UiAdapter) -> f32 {
+        this.cur_h
+    }
+
+    fn cur_font_size(this: UiAdapter) -> f32 {
+        this.cur_font_size
+    }
+
+    fn base_font_size(this: UiAdapter) -> f32 {
+        this.base_font_size
+    }
+
+    fn dirty(this: UiAdapter) -> bool {
+        this.dirty
+    }
+
+    fn actions_len(this: UiAdapter) -> u64 {
+        this.actions.len()
+    }
+
+    fn set_dirty(mut this: UiAdapter, d: bool) -> UiAdapter {
+        this.dirty = d
+        this
+    }
+
+    fn set_metrics(mut this: UiAdapter, m: ui.terminal.CellMetrics) -> UiAdapter {
+        this.metrics = m
+        this
+    }
+
+    fn set_cfg(mut this: UiAdapter, c: BsConfig) -> UiAdapter {
+        this.cur_cfg = c
+        this
+    }
+
+    fn set_cur_grid(mut this: UiAdapter, g: vt.GridSize) -> UiAdapter {
+        this.cur_grid = g
+        this
+    }
+
+    fn set_font_size(mut this: UiAdapter, s: f32) -> UiAdapter {
+        this.cur_font_size = s
+        this
+    }
+
+    fn set_base_font_size(mut this: UiAdapter, s: f32) -> UiAdapter {
+        this.base_font_size = s
+        this
+    }
+
+    fn set_faces(mut this: UiAdapter, mono: u8, bold: u8) -> UiAdapter {
+        this.mono_face = mono
+        this.bold_face = bold
+        this
+    }
+
+    fn take_actions(move this: UiAdapter) -> (UiAdapter, Vec<ui.terminal.PaneAction>) {
+        (this, this.actions)
+    }
+
+    fn put_actions(move this: UiAdapter, actions: Vec<ui.terminal.PaneAction>) -> UiAdapter {
+        UiAdapter { actions, ..this }
+    }
+
+    fn take_pane(move this: UiAdapter) -> (UiAdapter, Option<ui.terminal.PaneState>) {
+        (UiAdapter { pane: .None, ..this }, this.pane)
+    }
+
+    fn put_pane(move this: UiAdapter, pane: Option<ui.terminal.PaneState>) -> UiAdapter {
+        UiAdapter { pane, ..this }
+    }
+
+    fn handle_input(mut this: UiAdapter, ev: ui.engine.HostEvent, now_ns: u64, ime_text: str, mut actions: Vec<ui.terminal.PaneAction>) -> (UiAdapter, Vec<ui.terminal.PaneAction>, bool) {
+        let dirty: bool = false
+        if ev.kind == ui.engine.EV_DOWN {
+            this.pointer_down = true
+            this.px = ev.a.to_f32() / 16.0
+            this.py = ev.b.to_f32() / 16.0
+        } else if ev.kind == ui.engine.EV_UP {
+            this.pointer_down = false
+            this.px = ev.a.to_f32() / 16.0
+            this.py = ev.b.to_f32() / 16.0
+        } else if ev.kind == ui.engine.EV_MOVE {
+            this.px = ev.a.to_f32() / 16.0
+            this.py = ev.b.to_f32() / 16.0
+        }
+        if ev.kind == ui.engine.EV_RESIZE {
+            this.cur_w = ev.a.to_f32() / 16.0
+            this.cur_h = ev.b.to_f32() / 16.0
+        }
+        let ctx = ui.terminal.InputContext {}
+        if this.win is .Some(w) {
+            let ctx2 = ui.terminal.InputContext {}
+            if ui.terminal.translate_host_event(ev, this.metrics, this.cur_grid, this.px, this.py, ctx2, ime_text, mut this.tracker) is .Some(inp) {
+                let (a2, maybe_pane) = this.take_pane()
+                this = a2
+                if maybe_pane is .Some(pn) {
+                    let pn2 = pn
+                    pn2.handle_input(inp, now_ns, mut actions)
+                    this = this.put_pane(.Some(pn2))
+                }
+                if ev.kind != ui.engine.EV_MOVE || this.pointer_down {
+                    // dirty handled by caller
+                }
+            }
+        }
+        (this, actions, dirty)
+    }
+
+    fn tick(mut this: UiAdapter, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> (UiAdapter, Vec<ui.terminal.PaneAction>, bool) {
+        let dirty: bool = false
+        if this.pane is .Some(pn) {
+            let pn2 = pn
+            pn2.tick(now_ns, mut actions)
+            this.pane = .Some(pn2)
+        }
+        if this.actions.len() > 0u64 {
+            dirty = true
+        }
+        if this.pane is .Some(pn) && pn.has_pending_media_sync() {
+            dirty = true
+        }
+        (this, actions, dirty)
+    }
+
+    fn apply_pane_style(mut this: UiAdapter, rcfg: BsConfig, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>, mut session: Option<ui.terminal.LocalSession>, mut pty: Option<pty.Pty>) -> (UiAdapter, Vec<ui.terminal.PaneAction>, Option<ui.terminal.LocalSession>, Option<pty.Pty>) {
+        if this.pane is .Some(pn) {
+            let pn2 = pn
+            apply_pane_style(mut pn2, rcfg, this.mono_face, this.bold_face, this.metrics, now_ns, mut actions)
+            this.pane = .Some(pn2)
+        }
+        (this, actions, session, pty)
+    }
+
+    fn set_metrics_on_pane(mut this: UiAdapter, m: ui.terminal.CellMetrics, size: f32, mut actions: Vec<ui.terminal.PaneAction>) -> (UiAdapter, Vec<ui.terminal.PaneAction>) {
+        if this.pane is .Some(pn) {
+            let pn2 = pn
+            pn2.set_metrics(m, size)
+            this.pane = .Some(pn2)
+        }
+        (this, actions)
+    }
+
+    fn render_frame(mut this: UiAdapter, dirty: bool, _now_ns: u64) -> (UiAdapter, bool) {
+        if !dirty {
+            return (this, false)
+        }
+        let w = match this.win {
+            .Some(w) => w,
+            .None => return (this, false),
+        }
+        let s = match this.scene {
+            .Some(s) => s,
+            .None => return (this, false),
+        }
+        let p = match this.pane {
+            .Some(p) => p,
+            .None => return (this, false),
+        }
+        let w_mut = w
+        let s_mut = s
+        s_mut.invalidate()
+        let fk = s_mut.step_host_with(p, w_mut, |p2, mut v| { draw_pane(p2, mut v) })
+        let _ = w_mut.present(s_mut, fk, true)
+        this.scene = .Some(s_mut)
+        this.pane = .Some(p)
+        this.win = .Some(w_mut)
+        (this, false)
+    }
 }
 
 priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh, http.Client } {
@@ -364,211 +569,151 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
     if !update_notice.is_empty() {
         pane.feed(std.bytes.of_str(update_notice).view_of(), start_ns, mut actions)
     }
-    let cur_w: f32 = win_w
-    let cur_h: f32 = win_h
-    let cur_font_size: f32 = cfg.font_size
-    let base_font_size: f32 = cfg.font_size
-    let cur_cfg = cfg
-    let cfg_stamp = config_stamp(home_dir, pre.config_path)
-    let last_cfg_check_ns: u64 = start_ns
-    let px: f32 = 0.0
-    let py: f32 = 0.0
-    let pointer_down: bool = false
-    let cur_grid = grid
-    let running: bool = true
-    let dirty: bool = true
+    let adapter = UiAdapter {
+        win: .Some(win),
+        scene: .Some(scene),
+        session: .Some(session),
+        pane: .Some(pane),
+        dirty: true,
+        metrics,
+        mono_face,
+        bold_face,
+        cur_w: win_w,
+        cur_h: win_h,
+        cur_font_size: cfg.font_size,
+        base_font_size: cfg.font_size,
+        cur_cfg: cfg,
+        cur_grid: grid,
+        actions,
+        tracker,
+        pointer_down: false,
+        px: 0.0,
+        py: 0.0,
+        home_dir,
+        start_ns,
+    }
 
-    while running && win.is_open() && !session.is_eof() {
-        let now_ns = std.sys.Clock.now()
-        let should_reload_cfg: bool = false
-        if now_ns - last_cfg_check_ns >= 250000000u64 {
-            last_cfg_check_ns = now_ns
-            let next_stamp = config_stamp(home_dir, pre.config_path)
-            if !config_stamp_eq(next_stamp, cfg_stamp) {
-                cfg_stamp = next_stamp
-                should_reload_cfg = true
-            }
+    return run_shell_loop(move adapter, poll_ui, home_dir, fallback_shell, pre.config_path, raw_args)
+}
+
+priv fn poll_ui(mut adapter: UiAdapter, mut ev_buf: Vec<ui.engine.HostEvent>, wait_ms: u64, now_ns: u64) -> (UiAdapter, u64, bool, bool, bool)
+    needs { ui.WindowHost, pty.PtySys, std.sys.Stdio }
+{
+    let running: bool = true
+    let force_reload: bool = false
+    let dirty: bool = false
+
+    // Take win out for polling
+    let (a2, maybe_win) = adapter.take_win()
+    let adapter = a2
+    let w: ui.Window = match maybe_win {
+        .Some(w) => w,
+        .None => return (adapter, 0, false, false, false),
+    }
+
+    let count = w.poll(wait_ms, mut ev_buf.items.slice_mut(0u64, ev_buf.len()))
+    for i in 0u64..count {
+        let ev = ev_buf[i]
+        if ev.kind == ui.engine.EV_QUIT {
+            running = false
+            break
         }
-        let wait_ms: u64 = match pane.next_tick_deadline_ns(now_ns) {
-            .Some(dl) => {
-                if dl <= now_ns {
-                    1u64
-                } else {
-                    let ms = (dl - now_ns) / 1000000u64
-                    if ms < 1u64 { 1u64 } else if ms > 50u64 { 50u64 } else { ms }
-                }
-            }
-            .None => 50u64
+        if ev.kind == ui.engine.EV_DOWN {
+            adapter.pointer_down = true
+            adapter.px = ev.a.to_f32() / 16.0
+            adapter.py = ev.b.to_f32() / 16.0
+        } else if ev.kind == ui.engine.EV_UP {
+            adapter.pointer_down = false
+            adapter.px = ev.a.to_f32() / 16.0
+            adapter.py = ev.b.to_f32() / 16.0
+        } else if ev.kind == ui.engine.EV_MOVE {
+            adapter.px = ev.a.to_f32() / 16.0
+            adapter.py = ev.b.to_f32() / 16.0
         }
-        let count = win.poll(wait_ms, mut ev_buf.items.slice_mut(0u64, ev_buf.len()))
-        for i in 0u64..count {
-            let ev = ev_buf[i]
-            if ev.kind == ui.engine.EV_QUIT {
-                running = false
-                break
-            }
-            if ev.kind == ui.engine.EV_DOWN {
-                pointer_down = true
-                px = ev.a.to_f32() / 16.0
-                py = ev.b.to_f32() / 16.0
-            } else if ev.kind == ui.engine.EV_UP {
-                pointer_down = false
-                px = ev.a.to_f32() / 16.0
-                py = ev.b.to_f32() / 16.0
-            } else if ev.kind == ui.engine.EV_MOVE {
-                px = ev.a.to_f32() / 16.0
-                py = ev.b.to_f32() / 16.0
-            }
-            if ev.kind == ui.engine.EV_RESIZE {
-                cur_w = ev.a.to_f32() / 16.0
-                cur_h = ev.b.to_f32() / 16.0
-                if cur_w > 0.0 && cur_h > 0.0 {
-                    let next_grid = initial_grid(cur_w, cur_h, metrics)
-                    if next_grid.rows != cur_grid.rows || next_grid.cols != cur_grid.cols {
-                        cur_grid = next_grid
-                        scene = ui.Scene.new(cur_w, cur_h)
-                        session.resize(cur_grid, .None) catch {
-                            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                        }
-                        dirty = true
+        if ev.kind == ui.engine.EV_RESIZE {
+            adapter.cur_w = ev.a.to_f32() / 16.0
+            adapter.cur_h = ev.b.to_f32() / 16.0
+            if adapter.cur_w > 0.0 && adapter.cur_h > 0.0 {
+                let next_grid = initial_grid(adapter.cur_w, adapter.cur_h, adapter.metrics)
+                if next_grid.rows != adapter.cur_grid.rows || next_grid.cols != adapter.cur_grid.cols {
+                    adapter.cur_grid = next_grid
+                    adapter.scene = .Some(ui.Scene.new(adapter.cur_w, adapter.cur_h))
+                    let (a3, maybe_session) = adapter.take_session()
+                    adapter = a3
+                    if maybe_session is .Some(s) {
+                        let s2 = s
+                        let _ = s2.resize(adapter.cur_grid, .None) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
+                        adapter = adapter.put_session(.Some(s2))
                     }
-                }
-            }
-            if ev.kind == ui.engine.EV_KEY {
-                let kmods = ui.terminal.mods_from_host_for(ev.mods, ui.terminal.HostPlatform.current())
-                if kmods.ctrl && kmods.shift && (ev.a == 114i32 || ev.a == 82i32) {
-                    should_reload_cfg = true
-                    continue
-                }
-                if kmods.ctrl && !kmods.alt && !kmods.super_key {
-                    let zoom_size: Option<f32> = if ev.a == 61i32 || ev.a == 43i32 {
-                        let s = cur_font_size + 1.0
-                        .Some(if s > 48.0 { 48.0 } else { s })
-                    } else if ev.a == 45i32 || ev.a == 95i32 {
-                        let s = cur_font_size - 1.0
-                        .Some(if s < 6.0 { 6.0 } else { s })
-                    } else if ev.a == 48i32 && !kmods.shift {
-                        .Some(base_font_size)
-                    } else {
-                        .None
-                    }
-                    if zoom_size is .Some(next_sz) && next_sz != cur_font_size {
-                        cur_font_size = next_sz
-                        cur_cfg.font_size = cur_font_size
-                        metrics = measure_mono_metrics(win, cur_font_size, mono_face, cur_cfg.pad_x, cur_cfg.pad_y)
-                        pane.set_metrics(metrics, cur_font_size)
-                        cur_grid = initial_grid(cur_w, cur_h, metrics)
-                        session.resize(cur_grid, .None) catch {
-                            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                        }
-                        dirty = true
-                        continue
-                    }
-                }
-            }
-            let ime_text = if ev.kind == ui.engine.EV_COMMIT {
-                read_ime_text(win, true)
-            } else if ev.kind == ui.engine.EV_PREEDIT {
-                read_ime_text(win, false)
-            } else {
-                ""
-            }
-            let ctx = ui.terminal.InputContext {}
-            if ui.terminal.translate_host_event(ev, metrics, cur_grid, px, py, ctx, ime_text, mut tracker) is .Some(inp) {
-                pane.handle_input(inp, now_ns, mut actions)
-                if ev.kind != ui.engine.EV_MOVE || pointer_down {
                     dirty = true
                 }
             }
         }
-
-        if should_reload_cfg {
-            cfg_stamp = config_stamp(home_dir, pre.config_path)
-            let rcfg_file = load_config(home_dir, fallback_shell, pre.config_path)
-            let rcfg = parse_args(raw_args.view_of(), move rcfg_file)
-            if rcfg.font != cur_cfg.font
-                || rcfg.font_size != cur_cfg.font_size
-                || rcfg.pad_x != cur_cfg.pad_x
-                || rcfg.pad_y != cur_cfg.pad_y
-            {
-                let (rm, rb) = load_mono_faces(mut win, rcfg.font)
-                mono_face = rm
-                bold_face = rb
-                cur_font_size = rcfg.font_size
-                base_font_size = rcfg.font_size
-                metrics = measure_mono_metrics(win, cur_font_size, mono_face, rcfg.pad_x, rcfg.pad_y)
-                if rcfg.metrics_cache {
-                    let rmkey = "${rcfg.font}:${cur_font_size}:${rcfg.pad_x}:${rcfg.pad_y}"
-                    write_metrics_cache(home_dir, rmkey, metrics)
+        if ev.kind == ui.engine.EV_KEY {
+            let kmods = ui.terminal.mods_from_host_for(ev.mods, ui.terminal.HostPlatform.current())
+            if kmods.ctrl && kmods.shift && (ev.a == 114i32 || ev.a == 82i32) {
+                force_reload = true
+                continue
+            } else if kmods.ctrl && !kmods.alt && !kmods.super_key {
+                let zoom_size: Option<f32> = if ev.a == 61i32 || ev.a == 43i32 {
+                    let s = adapter.cur_font_size + 1.0
+                    .Some(if s > 48.0 { 48.0 } else { s })
+                } else if ev.a == 45i32 || ev.a == 95i32 {
+                    let s = adapter.cur_font_size - 1.0
+                    .Some(if s < 6.0 { 6.0 } else { s })
+                } else if ev.a == 48i32 && !kmods.shift {
+                    .Some(adapter.base_font_size)
+                } else {
+                    .None
                 }
-            }
-            apply_pane_style(mut pane, rcfg, mono_face, bold_face, metrics, now_ns, mut actions)
-            cur_cfg = rcfg
-            let next_grid = initial_grid(cur_w, cur_h, metrics)
-            if next_grid.rows != cur_grid.rows || next_grid.cols != cur_grid.cols {
-                cur_grid = next_grid
-                session.resize(cur_grid, .None) catch {
-                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                }
-            }
-            dirty = true
-        }
-
-        // Drain PTY output with an 8 ms burst budget so heavy output coalesces into fewer frames.
-        let drain_start = std.sys.Clock.now()
-        loop (reads: u64 = 0u64) {
-            if reads >= 256u64 || (reads > 0u64 && std.sys.Clock.now() - drain_start >= 8000000u64) {
-                break
-            }
-            pty_buf.clear()
-            let r = session.poll_read(mut pty_buf) catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
-            match r {
-                .Ready(n) => {
-                    if n > 0u64 {
-                        pane.feed(pty_buf.view_of(), now_ns, mut actions)
-                        dirty = true
-                        continue(reads + 1u64)
-                    } else {
-                        break
+                if zoom_size is .Some(next_sz) && next_sz != adapter.cur_font_size {
+                    adapter.cur_font_size = next_sz
+                    adapter.cur_cfg.font_size = adapter.cur_font_size
+                    adapter.metrics = measure_mono_metrics(w, adapter.cur_font_size, adapter.mono_face, adapter.cur_cfg.pad_x, adapter.cur_cfg.pad_y)
+                    let (a3, maybe_pane) = adapter.take_pane()
+                    adapter = a3
+                    if maybe_pane is .Some(pn) {
+                        let pn2 = pn
+                        pn2.set_metrics(adapter.metrics, adapter.cur_font_size)
+                        adapter = adapter.put_pane(.Some(pn2))
                     }
-                }
-                .Pending => {
-                    break
-                }
-                .Eof => {
-                    running = false
-                    break
+                    adapter.cur_grid = initial_grid(adapter.cur_w, adapter.cur_h, adapter.metrics)
+                    let (a4, maybe_session) = adapter.take_session()
+                    adapter = a4
+                    if maybe_session is .Some(s) {
+                        let s2 = s
+                        let _ = s2.resize(adapter.cur_grid, .None) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
+                        adapter = adapter.put_session(.Some(s2))
+                    }
+                    dirty = true
+                    continue
                 }
             }
         }
-
-        if session.has_pending_tx() {
-            let _ = session.flush_tx() catch { std.sys.IoError { .. } => 0u64 }
+        let ime_text = if ev.kind == ui.engine.EV_COMMIT {
+            read_ime_text(w, true)
+        } else if ev.kind == ui.engine.EV_PREEDIT {
+            read_ime_text(w, false)
+        } else {
+            ""
         }
-
-        pane.tick(now_ns, mut actions)
-        if actions.len() > 0u64 {
-            drain_actions(mut actions, mut session, mut pane, mut win, now_ns)
-            dirty = true
-        }
-
-        if pane.has_pending_media_sync() {
-            pane.sync_gpu_media(mut win)
-            dirty = true
-        }
-
-        if dirty {
-            scene.invalidate()
-            let fk = scene.step_host_with(pane, mut win, |p, mut v| { draw_pane(p, mut v) })
-            let _ = win.present(mut scene, fk, running)
-            dirty = false
+        let ctx = ui.terminal.InputContext {}
+        if ui.terminal.translate_host_event(ev, adapter.metrics, adapter.cur_grid, adapter.px, adapter.py, ctx, ime_text, mut adapter.tracker) is .Some(inp) {
+            let (a3, maybe_pane) = adapter.take_pane()
+            adapter = a3
+            if maybe_pane is .Some(pn) {
+                let pn2 = pn
+                pn2.handle_input(inp, now_ns, mut adapter.actions)
+                adapter = adapter.put_pane(.Some(pn2))
+            }
+            if ev.kind != ui.engine.EV_MOVE || adapter.pointer_down {
+                dirty = true
+            }
         }
     }
 
-    pane.release_gpu_media(mut win)
-    let _ = session.kill_and_close()
-    win.close()
-    0u8
+    adapter = adapter.put_win(.Some(w))
+    (adapter, count, running, force_reload, dirty)
 }
 
 pub fn main() -> u8 {

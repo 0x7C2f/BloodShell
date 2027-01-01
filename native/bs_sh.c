@@ -604,26 +604,116 @@ int32_t bs_sh_bg(int32_t id) {
     return 0;
 }
 
-// spec format: commands separated by ASCII 0x1E (RS), args separated by ASCII 0x1F (US),
-// optional redirects inside a command as "\x1F<in", "\x1F>out", "\x1F>>out".
+// spec format: commands separated by unescaped ASCII 0x1E (RS), args separated by
+// unescaped ASCII 0x1F (US).  User data is escaped with 0x02 (STX):
+//   \x02\x1f -> \x1f   \x02\x1e -> \x1e   \x02\x01 -> \x01   \x02\x02 -> \x02
+// Redirects are standalone tokens \x01<, \x01>, \x01>> followed by the (unescaped)
+// filename token.
+typedef struct {
+    char *argv[BS_MAX_ARGS];
+    int argc;
+    char *redir_in;
+    char *redir_out;
+    int redir_append;
+} BsCmd;
+
+// Finalize one parsed argument token `arg` (already unescaped in place) into the
+// current command `cur`.  Redirect marker tokens consume the following filename.
+static void bs_sh_finalize_arg(BsCmd *cur, char *arg, int *pending_redir) {
+    if (*pending_redir) {
+        switch (*pending_redir) {
+        case 1: cur->redir_in = arg; break;
+        case 2: cur->redir_out = arg; cur->redir_append = 0; break;
+        case 3: cur->redir_out = arg; cur->redir_append = 1; break;
+        }
+        *pending_redir = 0;
+        return;
+    }
+    if (strcmp(arg, "\x01<") == 0) { *pending_redir = 1; return; }
+    if (strcmp(arg, "\x01>>") == 0) { *pending_redir = 3; return; }
+    if (strcmp(arg, "\x01>") == 0) { *pending_redir = 2; return; }
+    if (cur->argc < BS_MAX_ARGS - 1) {
+        cur->argv[cur->argc++] = arg;
+    }
+}
+
 int32_t bs_sh_exec_pipeline(const char *spec, int32_t background, const char *display_cmd) {
     if (!spec || !spec[0]) return 0;
+
     char *copy = strdup(spec);
     if (!copy) return 1;
 
-    char *cmds[BS_MAX_PROCS];
+    BsCmd cmds[BS_MAX_PROCS];
     int ncmds = 0;
-    char *save_cmd = NULL;
-    for (char *c = strtok_r(copy, "\x1e", &save_cmd); c && ncmds < BS_MAX_PROCS; c = strtok_r(NULL, "\x1e", &save_cmd)) {
-        cmds[ncmds++] = c;
+    memset(cmds, 0, sizeof(cmds));
+    BsCmd *cur = &cmds[0];
+    ncmds = 1;
+
+    /* Parse the spec char-by-char, unescaping 0x02 sequences in place and
+     * splitting commands on unescaped 0x1e and args on unescaped 0x1f. */
+    char *p = copy;
+    char *arg_start = p;
+    int pending_redir = 0; /* 0=none, 1=in, 2=out, 3=append */
+
+    for (;;) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '\0') {
+            break;
+        }
+        if (c == 0x02u) {
+            /* Escape sequence: drop the 0x02; the next byte is literal data. */
+            memmove(p, p + 1, strlen(p + 1) + 1);
+            p++; /* keep the literal byte, advance past it */
+            continue;
+        }
+        if (c == 0x1fu) {
+            /* arg separator */
+            if (arg_start < p) {
+                *p = '\0';
+                bs_sh_finalize_arg(cur, arg_start, &pending_redir);
+            }
+            arg_start = p + 1;
+            p++;
+            continue;
+        }
+        if (c == 0x1eu) {
+            /* command separator */
+            if (arg_start < p) {
+                *p = '\0';
+                bs_sh_finalize_arg(cur, arg_start, &pending_redir);
+            }
+            if (ncmds < BS_MAX_PROCS) {
+                cur = &cmds[ncmds++];
+            } else {
+                cur = &cmds[BS_MAX_PROCS - 1];
+            }
+            arg_start = p + 1;
+            p++;
+            continue;
+        }
+        p++;
     }
-    if (ncmds == 0) { free(copy); return 0; }
+    /* finalize the last arg of the last command, if any */
+    if (arg_start < p) {
+        *p = '\0';
+        bs_sh_finalize_arg(cur, arg_start, &pending_redir);
+    }
+
+    /* Drop trailing empty commands. */
+    while (ncmds > 1 && cmds[ncmds - 1].argc == 0) ncmds--;
 
     int prev_fd = -1;
     pid_t pgid = 0;
     pid_t last_pid = 0;
 
     for (int i = 0; i < ncmds; i++) {
+        BsCmd *c = &cmds[i];
+        char **argv = c->argv;
+        int argc = c->argc;
+        const char *redir_in = c->redir_in;
+        const char *redir_out = c->redir_out;
+        int redir_append = c->redir_append;
+
         int pipefd[2] = { -1, -1 };
         if (i + 1 < ncmds) {
             if (pipe(pipefd) < 0) {
@@ -633,18 +723,6 @@ int32_t bs_sh_exec_pipeline(const char *spec, int32_t background, const char *di
             }
         }
 
-        char *argv[BS_MAX_ARGS];
-        int argc = 0;
-        const char *redir_in = NULL;
-        const char *redir_out = NULL;
-        int redir_append = 0;
-        char *save_arg = NULL;
-        for (char *a = strtok_r(cmds[i], "\x1f", &save_arg); a; a = strtok_r(NULL, "\x1f", &save_arg)) {
-            if (strncmp(a, "\x01<", 2) == 0) redir_in = a + 2;
-            else if (strncmp(a, "\x01>>", 3) == 0) { redir_out = a + 3; redir_append = 1; }
-            else if (strncmp(a, "\x01>", 2) == 0) { redir_out = a + 2; redir_append = 0; }
-            else if (argc < BS_MAX_ARGS - 1) argv[argc++] = a;
-        }
         argv[argc] = NULL;
 
         if (argc == 0) {

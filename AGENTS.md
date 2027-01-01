@@ -31,3 +31,8 @@ Run all of these and fix what your change introduced:
 ## Changelog
 
 After changing the project, add an entry to `CHANGELOG.md` under `Unreleased`, in the matching category (Added, Changed, Fixed, Removed).
+
+## Engineering Priorities
+
+- Correctness & security first: Triage injection, data-corruption, and memory-safety bugs as P0 ahead of any structural refactoring.
+- Delete before abstracting: Before building an adapter or shared layer over multiple code paths, verify whether one path is dead, disabled by default, or incomplete. Delete dead paths instead of abstracting them.

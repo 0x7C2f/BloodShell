@@ -501,6 +501,29 @@ pub fn load_config(home_dir: str, fallback_shell: str, explicit_path: str) -> Bs
     })
 }
 
+pub fn config_reload_check(
+    last_check_ns: u64,
+    now_ns: u64,
+    move prev_stamp: ConfigStamp,
+    home_dir: str,
+    fallback_shell: str,
+    explicit_path: str,
+    raw_args: [str],
+) -> (u64, ConfigStamp, Option<BsConfig>)
+    needs { std.sys.Fs, std.sys.Env }
+{
+    if now_ns - last_check_ns < 250000000u64 {
+        return (last_check_ns, prev_stamp, .None)
+    }
+    let next_stamp = config_stamp(home_dir, explicit_path)
+    if config_stamp_eq(next_stamp, prev_stamp) {
+        return (now_ns, prev_stamp, .None)
+    }
+    let rcfg_file = load_config(home_dir, fallback_shell, explicit_path)
+    let rcfg = parse_args(raw_args, move rcfg_file)
+    (now_ns, next_stamp, .Some(rcfg))
+}
+
 pub fn pick_shell() -> str needs { std.sys.Env } {
     if std.sys.Env.var("SHELL") is .Some(s) && s.len() > 0u64 {
         return s

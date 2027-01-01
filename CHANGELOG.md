@@ -2,10 +2,18 @@
 
 Notable changes to BloodShell.
 
-## v0.2.2 (2027-01-01)
+## Unreleased
 
-- chore: sync version to v0.2.2 ([`75b8982`](https://github.com/0x7C2f/BloodShell/commit/75b8982))
-- fix: sync version to v0.2.1 and prevent release drift ([`4a36367`](https://github.com/0x7C2f/BloodShell/commit/4a36367))
+### Fixed
+
+- **Source version now tracks the latest release tag.** `package.blood` (`version`) and `update.blood` (`VERSION`) are synced to `0.2.1`, and user-facing docs now show `v0.2.1` instead of `v0.1.0`.
+- **Release publishing failed with `fatal: not a git repository`.** The `publish` job in `release.yml` now checks out the repository before running `gh release create --verify-tag`.
+- **Escape delimiters in shell pipeline spec before passing to C.** `sh_exec_simple` and `sh_exec_pipe_tokens` in `shell.blood` now escape `\x02`, `\x01`, `\x1e`, `\x1f` in args and redirect targets before building the `\x1f`/`\x1e`-delimited spec string passed to `bs_sh_exec_pipeline`. `bs_sh_exec_pipeline` in `native/bs_sh.c` now parses character-by-character and unescapes `\x02` sequences, so arguments containing delimiter bytes no longer corrupt the pipeline spec or inject commands.
+
+### Changed
+
+- **Extract shared `config_reload_check` into `config.blood`.** The config poll + stamp check + load + parse sequence was duplicated between `main.blood` and `shm_backend.blood`; it now lives in a single `config_reload_check` function used by both backends.
+- **Auto Tag workflow keeps version constants in sync.** Before tagging, it updates `package.blood` and `update.blood` to the new tag's version, commits the change, and tags that commit so future releases cannot drift from the source version.
 
 ## v0.2.1 (2027-01-01)
 
