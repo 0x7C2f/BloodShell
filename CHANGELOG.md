@@ -2,16 +2,10 @@
 
 Notable changes to BloodShell.
 
-## Unreleased
+## v0.2.2 (2027-01-01)
 
-### Fixed
-
-- **Source version now tracks the latest release tag.** `package.blood` (`version`) and `update.blood` (`VERSION`) are synced to `0.2.1`, and user-facing docs now show `v0.2.1` instead of `v0.1.0`.
-- **Release publishing failed with `fatal: not a git repository`.** The `publish` job in `release.yml` now checks out the repository before running `gh release create --verify-tag`.
-
-### Changed
-
-- **Auto Tag workflow keeps version constants in sync.** Before tagging, it updates `package.blood` and `update.blood` to the new tag's version, commits the change, and tags that commit so future releases cannot drift from the source version.
+- chore: sync version to v0.2.2 ([`75b8982`](https://github.com/0x7C2f/BloodShell/commit/75b8982))
+- fix: sync version to v0.2.1 and prevent release drift ([`4a36367`](https://github.com/0x7C2f/BloodShell/commit/4a36367))
 
 ## v0.2.1 (2027-01-01)
 
