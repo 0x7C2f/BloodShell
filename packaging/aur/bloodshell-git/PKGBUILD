@@ -1,6 +1,6 @@
 # Maintainer: 0x7C2f <https://github.com/0x7C2f>
 pkgname=bloodshell-git
-pkgver=0.1.0.r0.ga14fbd8
+pkgver=0.2.1.r0.g0000000
 pkgrel=1
 pkgdesc="Minimal native GPU terminal emulator written in Blood"
 arch=('x86_64')
@@ -24,7 +24,10 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "${srcdir}/${pkgname}"
-  printf "0.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  local ver
+  ver="$(git describe --tags --abbrev=0 2>/dev/null || echo v0.1.0)"
+  ver="${ver#v}"
+  printf "%s.r%s.g%s" "$ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {

@@ -7,7 +7,7 @@ When launched interactively (without `-e` or `-c`), BloodShell renders a native 
   - `<user> @ <host>` (`$USER`, `/etc/hostname`)
   - **VITALS:** `CPU` (`/proc/cpuinfo`), `GPU` (`/sys/class/drm/card*/device/uevent` + `/usr/share/hwdata/pci.ids` or `/usr/share/misc/pci.ids`), `MEMORY` (`/proc/meminfo`)
   - **SYSTEM:** `OS` (`/etc/os-release`), `KERNEL` (`/proc/version`), `WM` (`Hyprland` / `$XDG_CURRENT_DESKTOP`), `SHELL`
-  - **SESSION:** `UPTIME` (`/proc/uptime`), `TERM` (`bs 0.1.0`)
+  - **SESSION:** `UPTIME` (`/proc/uptime`), `TERM` (`bs 0.2.1`)
   - 8-color Blood palette dot row (`● ● ● ● ● ● ● ●`)
 
 ## Avoiding Duplicate `fastfetch`
