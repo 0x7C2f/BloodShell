@@ -2,6 +2,12 @@
 
 Notable changes to BloodShell.
 
+## Unreleased
+
+### Fixed
+
+- **`bs update` / `bs update --check` hung indefinitely.** `cmd_update` called `fetch_latest_tag()` unconditionally on every invocation, performing a live HTTPS fetch to GitHub with an unenforced 800ms deadline. The cache-or-fetch logic has been extracted into a shared `latest_tag(home_dir)` helper that reads `~/.bs/update.cache`, skips the live fetch when a fresh entry exists (24h TTL), fetches only when stale or missing, and returns `.None` on failure. `update_banner` and `cmd_update` now both use `latest_tag`, so `bs update --check` returns immediately with current/latest versions when the cache is fresh instead of hanging in `poll()` on an internal socket.
+
 ## v0.2.0 (2027-01-01)
 
 - feat:  new functions for scrolling and alternate screen support in shm_backend ([`68a93d5`](https://github.com/0x7C2f/BloodShell/commit/68a93d5))
@@ -42,7 +48,7 @@ Notable changes to BloodShell.
 
 ### Known issues
 
-- **`VERSION` constant and `package.blood` version lag behind git tags.** Both `update.blood` (`VERSION`) and `package.blood` (`version`) remain `"0.1.0"` while the release tag is `v0.1.3`, so the startup update banner compares against `0.1.0`.
+- **`VERSION` constant and `package.blood` version lag behind git tags.** Resolved in v0.2.0: `update.blood` (`VERSION`) and `package.blood` (`version`) now read `0.2.0`, matching the `v0.2.0` tag.
 - **Startup-only config keys require restart.** `shell`, `cwd`, `gpu`, `splash`, `width`, `height`, and `early_pty` are not live-reloaded.
 
 ## v0.1.1 (2026-12-29)

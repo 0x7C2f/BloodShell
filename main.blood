@@ -196,8 +196,8 @@ priv fn apply_pane_style(
 }
 
 /// Run `bs update` with the flags parsed from the command line.
-priv fn run_update(force: bool, dry_run: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
-    cmd_update(UpdateOptions { force: force, dry_run: dry_run })
+priv fn run_update(home_dir: str, force: bool, dry_run: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    cmd_update(home_dir, UpdateOptions { force: force, dry_run: dry_run })
 }
 
 /// Print the help or version notice; 0/1 is the exit status, 2 means fall through.
@@ -223,7 +223,7 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
         return pre_rc
     }
     if pre.do_update {
-        return run_update(pre.update_force, pre.update_dry_run)
+        return run_update(home_dir, pre.update_force, pre.update_dry_run)
     }
     if pre.shell_mode {
         let cmd = if pre.exec_args.len() >= 1u64 { pre.exec_args[pre.exec_args.len() - 1u64] } else { "" }

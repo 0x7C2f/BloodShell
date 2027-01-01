@@ -1,6 +1,6 @@
 namespace bloodshell
 
-pub const VERSION: str = "0.1.4"
+pub const VERSION: str = "0.2.0"
 const UPDATE_API_URL: str = "https://api.github.com/repos/0x7C2f/bloodshell/releases/latest"
 const UPDATE_RELEASES_URL: str = "https://github.com/0x7C2f/bloodshell/releases/latest"
 const UPDATE_CACHE_TTL_NS: u64 = 24u64 * 60u64 * 60u64 * 1000000000u64
@@ -175,34 +175,39 @@ priv fn write_update_cache(home_dir: str, checked_ns: u64, tag: str) needs { std
     }
 }
 
-pub fn update_banner(home_dir: str) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } {
+pub fn latest_tag(home_dir: str) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Clock } {
     if home_dir.is_empty() {
-        return ""
+        return .None
     }
     let now_ns = std.sys.Clock.now()
-    let latest = ""
-    let refresh = true
     match read_update_cache(home_dir) {
-        .Some(entry) => {
-            let (checked_ns, cached_tag) = entry
-            latest = cached_tag
+        .Some((checked_ns, cached_tag)) => {
             if now_ns >= checked_ns && now_ns - checked_ns < UPDATE_CACHE_TTL_NS {
-                refresh = false
+                return .Some(cached_tag)
             }
         }
         .None => {}
     }
-    if refresh {
-        match fetch_latest_tag() {
-            .Some(tag) => {
-                latest = tag
-            }
-            .None => {}
+    match fetch_latest_tag() {
+        .Some(tag) => {
+            write_update_cache(home_dir, now_ns, tag)
+            .Some(tag)
         }
-        write_update_cache(home_dir, now_ns, latest)
+        .None => .None
     }
-    if !latest.is_empty() && is_newer(latest, VERSION) {
-        return format_update_banner(latest)
+}
+
+pub fn update_banner(home_dir: str) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if home_dir.is_empty() {
+        return ""
+    }
+    match latest_tag(home_dir) {
+        .Some(latest) => {
+            if is_newer(latest, VERSION) {
+                return format_update_banner(latest)
+            }
+        }
+        .None => {}
     }
     ""
 }
@@ -226,8 +231,8 @@ test "github release tag is parsed" {
 }
 
 test "update banner includes versions and release link" {
-    let banner = format_update_banner("v0.2.0")
-    assert banner.contains("Update available: v0.2.0")
+    let banner = format_update_banner("v0.3.0")
+    assert banner.contains("Update available: v0.3.0")
     assert banner.contains("current v${VERSION}")
     assert banner.contains("github.com/0x7C2f/bloodshell/releases/latest")
     assert format_update_banner(VERSION).is_empty()
@@ -725,7 +730,7 @@ priv fn install_binary(plan: InstallPlan) -> u8 needs { std.sys.Fs, std.sys.Proc
     }
 }
 
-pub fn cmd_update(opts: UpdateOptions) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+pub fn cmd_update(home_dir: str, opts: UpdateOptions) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     let force = opts.force
     let dry_run = opts.dry_run
     let (current_exe_dir, target_bin, target_bin_exists) = match update_exe_target() {
@@ -735,7 +740,7 @@ pub fn cmd_update(opts: UpdateOptions) -> u8 needs { http.Client, std.sys.Fs, st
             return 1u8
         }
     }
-    let latest = match fetch_latest_tag() {
+    let latest = match latest_tag(home_dir) {
         .Some(t) => t,
         .None => {
             err("bs update: could not fetch latest release from GitHub")
