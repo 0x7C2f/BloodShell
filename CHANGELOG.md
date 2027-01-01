@@ -2,14 +2,21 @@
 
 Notable changes to BloodShell.
 
+## v0.2.0 (2027-01-01)
+
+- feat:  new functions for scrolling and alternate screen support in shm_backend ([`68a93d5`](https://github.com/0x7C2f/BloodShell/commit/68a93d5))
+
+## v0.1.6 (2026-12-30)
+
+- chore: switch update check TLS backend to tls.awslc (Blood 0.0.28) ([`9cfab47`](https://github.com/0x7C2f/BloodShell/commit/9cfab47))
+
 ## v0.1.5 (2026-12-30)
 
-- chore: declare explicit package capabilities in package.blood ([`e6b11c6`](https://github.com/0x7C2f/bloodshell/commit/e6b11c6))
-- feat: add `bs update` self-update command that fetches the latest linux-x86_64 release from GitHub, verifies the tarball SHA-256 against the release's `.sha256` asset, extracts, backs up the current binary, and atomically installs it (`bs update`, `bs update --check`, `bs update --force`, `bs update --dry-run`)
+- chore: declare explicit package capabilities in package.blood ([`e6b11c6`](https://github.com/0x7C2f/BloodShell/commit/e6b11c6))
 
 ## v0.1.4 (2026-12-30)
 
-- fix: download Blood archive by expected name in release.yml; bump 0.1.4 ([`75b41c1`](https://github.com/0x7C2f/bloodshell/commit/75b41c1))
+- fix: download Blood archive by expected name in release.yml; bump 0.1.4 ([`75b41c1`](https://github.com/0x7C2f/BloodShell/commit/75b41c1))
 
 ## v0.1.3 (2026-12-30)
 
@@ -40,22 +47,22 @@ Notable changes to BloodShell.
 
 ## v0.1.1 (2026-12-29)
 
-- Add wl_shm backend, X11 fallback, clickable links, built-in shell, and workflows ([`9d0509c`](https://github.com/0x7C2f/bloodshell/commit/9d0509c))
-- Split BloodShell into modules and add gen-wiki.py and release workflow ([`fa3b54e`](https://github.com/0x7C2f/bloodshell/commit/fa3b54e))
-- Add font size, padding, cursor, color, splash, hot reload, and icon support ([`394bfc2`](https://github.com/0x7C2f/bloodshell/commit/394bfc2))
-- Initial release: BloodShell (bs) v0.1.0 ([`e7425b4`](https://github.com/0x7C2f/bloodshell/commit/e7425b4))
+- Add wl_shm backend, X11 fallback, clickable links, built-in shell, and workflows ([`9d0509c`](https://github.com/0x7C2f/BloodShell/commit/9d0509c))
+- Split BloodShell into modules and add gen-wiki.py and release workflow ([`fa3b54e`](https://github.com/0x7C2f/BloodShell/commit/fa3b54e))
+- Add font size, padding, cursor, color, splash, hot reload, and icon support ([`394bfc2`](https://github.com/0x7C2f/BloodShell/commit/394bfc2))
+- Initial release: BloodShell (bs) v0.1.0 ([`e7425b4`](https://github.com/0x7C2f/BloodShell/commit/e7425b4))
 
 ## v0.1.0 (2026-12-29)
 
-- Read GPU from sysfs/pci.ids instead of spawning subprocesses ([`2624180`](https://github.com/0x7C2f/bloodshell/commit/2624180))
-- Harden install.sh with prereq, arch, sudo, and PATH checks ([`b5cfe1b`](https://github.com/0x7C2f/bloodshell/commit/b5cfe1b))
-- Assign Nerd Font to bold, italic, and bold_italic pane faces ([`c89bad3`](https://github.com/0x7C2f/bloodshell/commit/c89bad3))
-- Register custom mono font in ui.FACE_USER for Nerd Font icons ([`deff56a`](https://github.com/0x7C2f/bloodshell/commit/deff56a))
-- Measure actual mono font cell metrics to eliminate cursor gap ([`572b5ff`](https://github.com/0x7C2f/bloodshell/commit/572b5ff))
-- Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize ([`e4df47a`](https://github.com/0x7C2f/bloodshell/commit/e4df47a))
-- Add MIT LICENSE, SECURITY.md, and pin Blood toolchain 0.0.26 ([`f5877d9`](https://github.com/0x7C2f/bloodshell/commit/f5877d9))
-- Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start ([`6fcf27f`](https://github.com/0x7C2f/bloodshell/commit/6fcf27f))
-- Add native side-by-side system info splash on startup ([`965048b`](https://github.com/0x7C2f/bloodshell/commit/965048b))
-- Set custom Blood palette as the default terminal theme ([`4b94d6d`](https://github.com/0x7C2f/bloodshell/commit/4b94d6d))
-- Show crimson ASCII logo on interactive startup ([`5264445`](https://github.com/0x7C2f/bloodshell/commit/5264445))
-- Initial release: BloodShell (bs) v0.1.0 ([`07c9b50`](https://github.com/0x7C2f/bloodshell/commit/07c9b50))
+- Read GPU from sysfs/pci.ids instead of spawning subprocesses ([`2624180`](https://github.com/0x7C2f/BloodShell/commit/2624180))
+- Harden install.sh with prereq, arch, sudo, and PATH checks ([`b5cfe1b`](https://github.com/0x7C2f/BloodShell/commit/b5cfe1b))
+- Assign Nerd Font to bold, italic, and bold_italic pane faces ([`c89bad3`](https://github.com/0x7C2f/BloodShell/commit/c89bad3))
+- Register custom mono font in ui.FACE_USER for Nerd Font icons ([`deff56a`](https://github.com/0x7C2f/BloodShell/commit/deff56a))
+- Measure actual mono font cell metrics to eliminate cursor gap ([`572b5ff`](https://github.com/0x7C2f/BloodShell/commit/572b5ff))
+- Add GPU/DISK splash info, palette dots, tilde expansion, and immediate PTY resize ([`e4df47a`](https://github.com/0x7C2f/BloodShell/commit/e4df47a))
+- Add MIT LICENSE, SECURITY.md, and pin Blood toolchain 0.0.26 ([`f5877d9`](https://github.com/0x7C2f/BloodShell/commit/f5877d9))
+- Suppress duplicate shell fastfetch via FASTFETCH_RAN=1 on interactive start ([`6fcf27f`](https://github.com/0x7C2f/BloodShell/commit/6fcf27f))
+- Add native side-by-side system info splash on startup ([`965048b`](https://github.com/0x7C2f/BloodShell/commit/965048b))
+- Set custom Blood palette as the default terminal theme ([`4b94d6d`](https://github.com/0x7C2f/BloodShell/commit/4b94d6d))
+- Show crimson ASCII logo on interactive startup ([`5264445`](https://github.com/0x7C2f/BloodShell/commit/5264445))
+- Initial release: BloodShell (bs) v0.1.0 ([`07c9b50`](https://github.com/0x7C2f/BloodShell/commit/07c9b50))
