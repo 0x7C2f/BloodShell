@@ -2,11 +2,9 @@
 
 Notable changes to BloodShell.
 
-## Unreleased
+## v0.2.1 (2027-01-01)
 
-### Fixed
-
-- **`bs update` / `bs update --check` hung indefinitely.** `cmd_update` called `fetch_latest_tag()` unconditionally on every invocation, performing a live HTTPS fetch to GitHub with an unenforced 800ms deadline. The cache-or-fetch logic has been extracted into a shared `latest_tag(home_dir)` helper that reads `~/.bs/update.cache`, skips the live fetch when a fresh entry exists (24h TTL), fetches only when stale or missing, and returns `.None` on failure. `update_banner` and `cmd_update` now both use `latest_tag`, so `bs update --check` returns immediately with current/latest versions when the cache is fresh instead of hanging in `poll()` on an internal socket.
+- fix: bs update hang; sync to v0.2.0 ([`a0e8e32`](https://github.com/0x7C2f/BloodShell/commit/a0e8e32))
 
 ## v0.2.0 (2027-01-01)
 
