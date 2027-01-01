@@ -6,14 +6,17 @@ on:
       - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-linux-x86_64:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
@@ -21,7 +24,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang curl unzip gnupg lsb-release software-properties-common \
+            clang curl unzip gnupg ca-certificates \
             libwayland-dev libxcb1-dev libxkbcommon-dev \
             libfreetype-dev libharfbuzz-dev libfontconfig1-dev \
             libvulkan-dev
@@ -33,9 +36,20 @@ jobs:
               sudo apt-get install -y --no-install-recommends clang-19
               echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
             else
-              curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
-              sudo bash /tmp/llvm.sh 20
-              rm -f /tmp/llvm.sh
+              tmp_key="$(mktemp)"
+              curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$tmp_key"
+              fpr="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '$1 == "fpr" { print $10; exit }')"
+              if [ "$fpr" != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421" ]; then
+                echo "Unexpected LLVM GPG fingerprint: $fpr" >&2
+                rm -f "$tmp_key"
+                exit 1
+              fi
+              gpg --dearmor < "$tmp_key" | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
+              rm -f "$tmp_key"
+              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" \
+                | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends clang-20
               echo "BLOOD_CC=clang-20" >> "$GITHUB_ENV"
             fi
           fi
@@ -43,33 +57,31 @@ jobs:
       - name: Install wgpu-native v29.0.1.1
         run: |
           tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
           curl -fsSL -o "$tmp/wgpu.zip" \
             "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $tmp/wgpu.zip" | sha256sum -c -
           unzip -q -o "$tmp/wgpu.zip" -d "$tmp/wgpu"
           sudo mkdir -p /usr/local/include /usr/local/lib
           sudo cp -r "$tmp/wgpu/include/webgpu" /usr/local/include/
           sudo cp "$tmp/wgpu/lib/libwgpu_native."* /usr/local/lib/
           sudo ldconfig
-          rm -rf "$tmp"
 
       - name: Install Blood 0.0.28
         run: |
           tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
           archive="blood-0.0.28-linux-x86_64.tar.gz"
           curl -fsSL -o "$tmp/$archive" \
             "https://github.com/anomalyco/blood/releases/download/v0.0.28/$archive"
-          curl -fsSL -o "$tmp/SHA256SUMS.txt" \
-            "https://github.com/anomalyco/blood/releases/download/v0.0.28/SHA256SUMS.txt"
-          (cd "$tmp" && grep "  $archive$" SHA256SUMS.txt | sha256sum -c -)
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $tmp/$archive" | sha256sum -c -
           sudo mkdir -p /opt/blood
           sudo tar -xzf "$tmp/$archive" -C /opt/blood
           sudo ln -sf /opt/blood/blood /usr/local/bin/blood
-          rm -rf "$tmp"
 
       - name: Check, test, lint, and build release tarball
         run: |
           ver="${GITHUB_REF_NAME#v}"
-          blood pkg lock
           blood check
           blood test
           blood lint
@@ -94,14 +106,39 @@ jobs:
           tar -czf "${stage}.tar.gz" "$stage"
           sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
 
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-linux-x86_64
+          path: |
+            bloodshell-*-linux-x86_64.tar.gz
+            bloodshell-*-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build-linux-x86_64
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ver="${GITHUB_REF_NAME#v}"
           stage="bloodshell-${ver}-linux-x86_64"
+          sha256sum -c "${stage}.tar.gz.sha256"
           gh release create "$GITHUB_REF_NAME" \
             "${stage}.tar.gz" \
             "${stage}.tar.gz.sha256" \
+            --verify-tag \
             --title "BloodShell ${GITHUB_REF_NAME}" \
             --generate-notes

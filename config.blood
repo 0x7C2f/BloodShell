@@ -28,6 +28,9 @@ pub struct BsConfig {
     shell_mode: bool
     show_help: bool
     show_version: bool
+    do_update: bool
+    update_force: bool
+    update_dry_run: bool
 }
 
 priv fn hex_nibble(b: u8) -> Option<u8> {
@@ -102,6 +105,9 @@ pub fn default_config(shell: str, home_dir: str) -> BsConfig {
         shell_mode: false,
         show_help: false,
         show_version: false,
+        do_update: false,
+        update_force: false,
+        update_dry_run: false,
     }
 }
 
@@ -123,6 +129,33 @@ pub fn expand_tilde(path: str, home_dir: str) -> str {
         return std.path.join(home_dir, path[2u64..path.len()].clone())
     }
     path.clone()
+}
+
+/// Parse the flags following `bs update`, consuming them from `args`.
+priv fn parse_update_flags(args: [str], mut cfg: BsConfig, i: u64) -> u64 {
+    cfg.do_update = true
+    let j: u64 = i + 1u64
+    while j < args.len() {
+        let ua = args[j]
+        if ua == "--force" {
+            cfg.update_force = true
+            j += 1u64
+        } else if ua == "--dry-run" || ua == "--check" {
+            cfg.update_dry_run = true
+            j += 1u64
+        } else {
+            j += 1u64
+        }
+    }
+    j
+}
+
+/// Apply a `--font-size <pt>` value, ignoring anything outside 6-48.
+priv fn apply_font_size(mut cfg: BsConfig, spec: str) {
+    let sz = std.num.parse_f64(spec) catch { Malformed { .. } => 0.0 }
+    if sz >= 6.0 && sz <= 48.0 {
+        cfg.font_size = sz.to_f32()
+    }
 }
 
 pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
@@ -161,10 +194,7 @@ pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
             cfg.font = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--font-size" && i + 1u64 < args.len() {
-            let sz = std.num.parse_f64(args[i + 1u64]) catch { Malformed { .. } => 0.0 }
-            if sz >= 6.0 && sz <= 48.0 {
-                cfg.font_size = sz.to_f32()
-            }
+            apply_font_size(mut cfg, args[i + 1u64])
             i += 2u64
         } else if a == "--shell" {
             cfg.shell_mode = true
@@ -202,6 +232,8 @@ pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
                 cfg.height = h
             }
             i += 2u64
+        } else if a == "update" {
+            i = parse_update_flags(args, mut cfg, i)
         } else {
             i += 1u64
         }
@@ -238,6 +270,10 @@ pub fn help_text() -> str {
       --size <WxH>                    Initial window size (e.g. 1280x720)
       -V, --version                   Print version and exit
       -h, --help                      Print this help and exit
+      bs update                       Check for and install the latest release from GitHub
+      bs update --check               Print current and latest version; no download or install
+      bs update --force               Reinstall even if already up to date
+      bs update --dry-run             Download and verify, but do not install
     """
 }
 

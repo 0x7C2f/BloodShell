@@ -12,6 +12,8 @@ Package {
             "bs_wl_wait_event",
             "bs_wl_poll_key",
             "bs_wl_poll_click",
+            "bs_wl_poll_scroll",
+            "bs_wl_set_alt_screen",
             "bs_wl_open_url",
             "bs_sh_init",
             "bs_sh_history_save",

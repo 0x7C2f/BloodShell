@@ -7,3 +7,6 @@
 *.o
 *.obj
 /bloodshell
+.agents/
+.freebuff
+skills-lock.json

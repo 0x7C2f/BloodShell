@@ -1,0 +1,41 @@
+[[suppress]]
+rule = "LIBC_BYPASS"
+path = "main.blood"
+reason = "pty.PtySys and ui.terminal.LocalSession require std.os.Libc to be declared and provided."
+owner = "bloodshell maintainers"
+expires = "2027-12-31"
+
+[[suppress]]
+rule = "LIBC_BYPASS"
+path = "shm_backend.blood"
+reason = "The wl_shm backend runs the PTY through pty.PtySys, which requires std.os.Libc."
+owner = "bloodshell maintainers"
+expires = "2027-12-31"
+
+[[suppress]]
+rule = "FFI_SELF"
+path = "package.blood"
+reason = "Native C code in native/bs_wl.c and native/bs_sh.c provides Wayland windowing, font rendering, and the built-in shell."
+owner = "bloodshell maintainers"
+expires = "2027-12-31"
+
+[[suppress]]
+rule = "FFI_DEP"
+path = "package.blood"
+reason = "ui, ui.terminal, pty, and tls.awslc need native libraries for windowing, rendering, PTY creation, and TLS."
+owner = "bloodshell maintainers"
+expires = "2027-12-31"
+
+[[suppress]]
+rule = "UNAUDITED_CRYPTO_DEP"
+path = "package.blood"
+reason = "The update banner uses the official Blood http and tls packages for an HTTPS release check; no user data is protected."
+owner = "bloodshell maintainers"
+expires = "2027-12-31"
+
+[[suppress]]
+rule = "PROCESS_EXEC"
+path = "update.blood"
+reason = "bs update runs system tools (sha256sum, curl, tar, readlink, pacman, cp, chmod, mv) with argument lists and no shell."
+owner = "bloodshell maintainers"
+expires = "2027-12-31"

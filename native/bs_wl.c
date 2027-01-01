@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -129,6 +130,18 @@ typedef struct {
     uint32_t mods_ctrl;
     uint32_t mods_alt;
     uint32_t mods_shift;
+
+    int32_t scroll_pending;
+    double scroll_accum;
+    int32_t scroll_have_discrete;
+    int32_t alt_screen;
+
+    int32_t key_repeat_rate;
+    int32_t key_repeat_delay;
+    int32_t repeat_active;
+    xkb_keycode_t repeat_kc;
+    xkb_keysym_t repeat_sym;
+    uint64_t repeat_next_ms;
 } BsWl;
 
 static BsWl g;
@@ -304,10 +317,12 @@ static void kb_keymap(void *data, struct wl_keyboard *kb, uint32_t format, int32
 
 static void kb_enter(void *data, struct wl_keyboard *kb, uint32_t serial, struct wl_surface *surface, struct wl_array *keys) {
     (void)data; (void)kb; (void)serial; (void)surface; (void)keys;
+    g.repeat_active = 0;
 }
 
 static void kb_leave(void *data, struct wl_keyboard *kb, uint32_t serial, struct wl_surface *surface) {
     (void)data; (void)kb; (void)serial; (void)surface;
+    g.repeat_active = 0;
 }
 
 static void kb_modifiers(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
@@ -320,18 +335,29 @@ static void kb_modifiers(void *data, struct wl_keyboard *kb, uint32_t serial, ui
 }
 
 static void kb_repeat_info(void *data, struct wl_keyboard *kb, int32_t rate, int32_t delay) {
-    (void)data; (void)kb; (void)rate; (void)delay;
+    (void)data; (void)kb;
+    g.key_repeat_rate = rate < 0 ? 0 : (rate > 100 ? 100 : rate);
+    g.key_repeat_delay = delay < 0 ? 0 : delay;
 }
 
-static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
-    (void)data; (void)kb; (void)serial; (void)time;
-    if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !g.xkb_state) return;
-    xkb_keycode_t kc = key + 8;
-    xkb_keysym_t sym = xkb_state_key_get_one_sym(g.xkb_state, kc);
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 
+/// Emit one key press (or scroll step). Returns 1 when the key produced output and can repeat.
+static int emit_key(xkb_keycode_t kc, xkb_keysym_t sym) {
     if (g.mods_ctrl && g.mods_shift && (sym == XKB_KEY_Q || sym == XKB_KEY_q)) {
         g.closed = 1;
-        return;
+        return 0;
+    }
+
+    if ((sym == XKB_KEY_Page_Up || sym == XKB_KEY_Page_Down) && (g.mods_shift || !g.alt_screen)) {
+        int32_t rows = (g.cell_h > 0) ? (g.height - 2 * g.pad_y) / g.cell_h : 24;
+        if (rows < 1) rows = 1;
+        g.scroll_pending += (sym == XKB_KEY_Page_Up) ? rows : -rows;
+        return 1;
     }
 
     switch (sym) {
@@ -339,62 +365,62 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t
         case XKB_KEY_KP_Enter:
             if (g.mods_alt) key_push_str("\x1b\r");
             else key_push_str("\r");
-            return;
+            return 1;
         case XKB_KEY_BackSpace:
             if (g.mods_alt) key_push_str("\x1b\x7f");
             else key_push_str("\x7f");
-            return;
+            return 1;
         case XKB_KEY_Tab:
             key_push_str("\t");
-            return;
+            return 1;
         case XKB_KEY_ISO_Left_Tab:
             key_push_str("\x1b[Z");
-            return;
+            return 1;
         case XKB_KEY_Escape:
             key_push_str("\x1b");
-            return;
+            return 1;
         case XKB_KEY_Up:
             key_push_str("\x1b[A");
-            return;
+            return 1;
         case XKB_KEY_Down:
             key_push_str("\x1b[B");
-            return;
+            return 1;
         case XKB_KEY_Right:
             key_push_str("\x1b[C");
-            return;
+            return 1;
         case XKB_KEY_Left:
             key_push_str("\x1b[D");
-            return;
+            return 1;
         case XKB_KEY_Home:
             key_push_str("\x1b[H");
-            return;
+            return 1;
         case XKB_KEY_End:
             key_push_str("\x1b[F");
-            return;
+            return 1;
         case XKB_KEY_Page_Up:
             key_push_str("\x1b[5~");
-            return;
+            return 1;
         case XKB_KEY_Page_Down:
             key_push_str("\x1b[6~");
-            return;
+            return 1;
         case XKB_KEY_Insert:
             key_push_str("\x1b[2~");
-            return;
+            return 1;
         case XKB_KEY_Delete:
             key_push_str("\x1b[3~");
-            return;
-        case XKB_KEY_F1: key_push_str("\x1bOP"); return;
-        case XKB_KEY_F2: key_push_str("\x1bOQ"); return;
-        case XKB_KEY_F3: key_push_str("\x1bOR"); return;
-        case XKB_KEY_F4: key_push_str("\x1bOS"); return;
-        case XKB_KEY_F5: key_push_str("\x1b[15~"); return;
-        case XKB_KEY_F6: key_push_str("\x1b[17~"); return;
-        case XKB_KEY_F7: key_push_str("\x1b[18~"); return;
-        case XKB_KEY_F8: key_push_str("\x1b[19~"); return;
-        case XKB_KEY_F9: key_push_str("\x1b[20~"); return;
-        case XKB_KEY_F10: key_push_str("\x1b[21~"); return;
-        case XKB_KEY_F11: key_push_str("\x1b[23~"); return;
-        case XKB_KEY_F12: key_push_str("\x1b[24~"); return;
+            return 1;
+        case XKB_KEY_F1: key_push_str("\x1bOP"); return 1;
+        case XKB_KEY_F2: key_push_str("\x1bOQ"); return 1;
+        case XKB_KEY_F3: key_push_str("\x1bOR"); return 1;
+        case XKB_KEY_F4: key_push_str("\x1bOS"); return 1;
+        case XKB_KEY_F5: key_push_str("\x1b[15~"); return 1;
+        case XKB_KEY_F6: key_push_str("\x1b[17~"); return 1;
+        case XKB_KEY_F7: key_push_str("\x1b[18~"); return 1;
+        case XKB_KEY_F8: key_push_str("\x1b[19~"); return 1;
+        case XKB_KEY_F9: key_push_str("\x1b[20~"); return 1;
+        case XKB_KEY_F10: key_push_str("\x1b[21~"); return 1;
+        case XKB_KEY_F11: key_push_str("\x1b[23~"); return 1;
+        case XKB_KEY_F12: key_push_str("\x1b[24~"); return 1;
         default: break;
     }
 
@@ -407,6 +433,55 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t
         } else {
             key_push((const uint8_t *)buf, n);
         }
+        return 1;
+    }
+    return 0;
+}
+
+static void repeat_tick(void) {
+    if (!g.repeat_active || g.key_repeat_rate <= 0 || !g.xkb_state) return;
+    uint64_t now = now_ms();
+    if (now > g.repeat_next_ms + 1000u) {
+        g.repeat_next_ms = now;
+    }
+    uint64_t interval = 1000u / (uint64_t)g.key_repeat_rate;
+    if (interval == 0) interval = 1;
+    int guard = 0;
+    while (now >= g.repeat_next_ms && guard < 32) {
+        emit_key(g.repeat_kc, g.repeat_sym);
+        g.repeat_next_ms += interval;
+        guard++;
+    }
+}
+
+static int32_t repeat_wait_ms(int32_t timeout_ms) {
+    if (!g.repeat_active || g.key_repeat_rate <= 0) return timeout_ms;
+    uint64_t now = now_ms();
+    if (g.repeat_next_ms <= now) return 0;
+    uint64_t d = g.repeat_next_ms - now;
+    if (d < (uint64_t)timeout_ms) return (int32_t)d;
+    return timeout_ms;
+}
+
+static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+    (void)data; (void)kb; (void)serial; (void)time;
+    if (!g.xkb_state) return;
+    xkb_keycode_t kc = key + 8;
+    if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+        if (g.repeat_active && kc == g.repeat_kc) g.repeat_active = 0;
+        return;
+    }
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(g.xkb_state, kc);
+    int emitted = emit_key(kc, sym);
+    if (emitted && g.key_repeat_rate > 0) {
+        g.repeat_active = 1;
+        g.repeat_kc = kc;
+        g.repeat_sym = sym;
+        uint64_t delay = g.key_repeat_delay > 0 ? (uint64_t)g.key_repeat_delay : 500u;
+        g.repeat_next_ms = now_ms() + delay;
+    } else {
+        if (g.repeat_active && kc == g.repeat_kc) g.repeat_active = 0;
     }
 }
 
@@ -454,7 +529,22 @@ static void ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial, uint
 }
 
 static void ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time, uint32_t axis, wl_fixed_t value) {
-    (void)data; (void)ptr; (void)time; (void)axis; (void)value;
+    (void)data; (void)ptr; (void)time;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+    if (g.scroll_have_discrete) {
+        g.scroll_have_discrete = 0;
+        return;
+    }
+    // Positive axis value scrolls down (toward the prompt); negative scrolls up into history.
+    g.scroll_accum -= wl_fixed_to_double(value);
+    while (g.scroll_accum >= 10.0) {
+        g.scroll_pending += 1;
+        g.scroll_accum -= 10.0;
+    }
+    while (g.scroll_accum <= -10.0) {
+        g.scroll_pending -= 1;
+        g.scroll_accum += 10.0;
+    }
 }
 
 static void ptr_frame(void *data, struct wl_pointer *ptr) {
@@ -470,7 +560,10 @@ static void ptr_axis_stop(void *data, struct wl_pointer *ptr, uint32_t time, uin
 }
 
 static void ptr_axis_discrete(void *data, struct wl_pointer *ptr, uint32_t axis, int32_t discrete) {
-    (void)data; (void)ptr; (void)axis; (void)discrete;
+    (void)data; (void)ptr;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+    g.scroll_have_discrete = 1;
+    g.scroll_pending -= discrete;
 }
 
 static const struct wl_pointer_listener ptr_listener = {
@@ -969,6 +1062,9 @@ int32_t bs_wl_wait_event(int32_t pty_fd, int32_t timeout_ms) {
     if (g.closed) return 4;
     if (!g.display) return 4;
 
+    repeat_tick();
+    int32_t wait_ms = repeat_wait_ms(timeout_ms);
+
     while (wl_display_prepare_read(g.display) != 0) {
         wl_display_dispatch_pending(g.display);
         if (g.closed) return 4;
@@ -987,7 +1083,7 @@ int32_t bs_wl_wait_event(int32_t pty_fd, int32_t timeout_ms) {
         n = 2;
     }
 
-    int rc = poll(pfds, n, timeout_ms);
+    int rc = poll(pfds, n, wait_ms);
     int32_t flags = 0;
     if (rc > 0 && (pfds[0].revents & POLLIN)) {
         wl_display_read_events(g.display);
@@ -1000,6 +1096,7 @@ int32_t bs_wl_wait_event(int32_t pty_fd, int32_t timeout_ms) {
     if (rc > 0 && n == 2 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
         flags |= 2;
     }
+    repeat_tick();
     if (g.closed) flags |= 4;
     if (g.resized) {
         flags |= 8;
@@ -1016,6 +1113,16 @@ int32_t bs_wl_poll_key(uint8_t *out, int32_t cap) {
     if (out && n > 0) memcpy(out, k->data, (size_t)n);
     g.key_head = (g.key_head + 1) % KEY_QUEUE_CAP;
     return n;
+}
+
+void bs_wl_set_alt_screen(int32_t on) {
+    g.alt_screen = on ? 1 : 0;
+}
+
+int32_t bs_wl_poll_scroll(void) {
+    int32_t d = g.scroll_pending;
+    g.scroll_pending = 0;
+    return d;
 }
 
 int32_t bs_wl_poll_click(int32_t *out_col, int32_t *out_row, int32_t *out_ctrl) {

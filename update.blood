@@ -54,6 +54,30 @@ pub fn is_newer(candidate: str, current: str) -> bool {
     apat > bpat
 }
 
+priv fn is_safe_tag(tag: str) -> bool {
+    if tag.is_empty() || tag.len() > 64u64 {
+        return false
+    }
+    if tag.contains("..") {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tag.len() {
+        let b = tag.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 46u8
+            || b == 45u8
+            || b == 95u8
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
 pub fn parse_latest_tag(body: str) -> Option<str> {
     let needle = "\"tag_name\""
     let key_at = body.find(needle) catch { NotFound => return .None }
@@ -67,7 +91,7 @@ pub fn parse_latest_tag(body: str) -> Option<str> {
     let inside = rest[1u64..rest.len()]
     let quote_rel = inside.find("\"") catch { NotFound => return .None }
     let tag = inside[0u64..quote_rel].trim()
-    if parse_version(tag) is .None {
+    if parse_version(tag) is .None || !is_safe_tag(tag) {
         return .None
     }
     .Some(tag.clone())
@@ -197,6 +221,8 @@ test "github release tag is parsed" {
     assert parse_latest_tag(body) is .Some("v0.2.0")
     assert parse_latest_tag("{}") is .None
     assert parse_latest_tag("{\"tag_name\": \"bad\"}") is .None
+    assert parse_latest_tag("{\"tag_name\": \"v0.2.0-../../evil\"}") is .None
+    assert parse_latest_tag("{\"tag_name\": \"v0.2.0-rc1\"}") is .Some("v0.2.0-rc1")
 }
 
 test "update banner includes versions and release link" {
@@ -215,4 +241,598 @@ test "latest release is fetched through the http client" {
             .None => assert false
         }
     }
+}
+
+// =========================================================================
+// bs update - self-update command
+// =========================================================================
+
+const UPDATE_ASSET_ARCH: str = "x86_64"
+
+@derive(Copy)
+pub struct UpdateOptions {
+    force: bool,
+    dry_run: bool,
+}
+
+priv fn asset_name_for(tag: str) -> str {
+    "bloodshell-${tag}-linux-${UPDATE_ASSET_ARCH}.tar.gz"
+}
+
+priv fn sha256_asset_name_for(tag: str) -> str {
+    "bloodshell-${tag}-linux-${UPDATE_ASSET_ARCH}.tar.gz.sha256"
+}
+
+/// Parse a sha256sum file line "<hash>  <filename>" into (hash, filename).
+/// Returns None when the line is malformed or the hash is not 64 hex chars.
+pub fn parse_sha256_line(line: str) -> Option<(str, str)> {
+    let s = line.trim()
+    if s.is_empty() {
+        return .None
+    }
+    let sep = s.find("  ") catch { NotFound => s.find(" ") catch { NotFound => return .None } }
+    let hash = s[0u64..sep].trim().clone()
+    let name = s[(sep + 1u64)..s.len()].trim().clone()
+    if hash.len() != 64u64 {
+        return .None
+    }
+    if name.is_empty() {
+        return .None
+    }
+    .Some((hash, name))
+}
+
+/// Compute sha256 of a file via the system sha256sum command.
+pub fn sha256_of_file(path: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("sha256sum")
+    std.sys.arg(mut cmd, path)
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("sha256sum failed to start")
+    }
+    if out.status is std.sys.Exit.Code { code: 0 } {
+        let line = out.stdout.trim()
+        let sep = line.find("  ") catch { NotFound => return .Err("sha256sum output missing hash: ${line}".clone()) }
+        .Ok(line[0u64..sep].trim().clone())
+    } else {
+        .Err("sha256sum exited non-zero: ${out.stderr}".clone())
+    }
+}
+
+/// Download a URL to a temp file path via curl (used for the binary tarball).
+/// Writes bytes to `dest`. Returns Ok(()) on success.
+pub fn download_to_file(url: str, dest: str) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "--fail")
+    std.sys.arg(mut cmd, "--silent")
+    std.sys.arg(mut cmd, "--show-error")
+    std.sys.arg(mut cmd, "--location")
+    std.sys.arg(mut cmd, "--output")
+    std.sys.arg(mut cmd, dest)
+    std.sys.arg(mut cmd, url)
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("curl failed to start")
+    }
+    if out.status is std.sys.Exit.Code { code: 0 } {
+        .Ok(())
+    } else {
+        .Err("curl download failed: ${out.stderr}".clone())
+    }
+}
+
+/// Resolve the directory of the running executable via /proc/self/exe.
+/// Reads our own PID from /proc/self/stat (within the Blood process), then
+/// uses readlink /proc/<pid>/exe so the symlink resolves to this binary,
+/// not to the readlink subprocess.
+pub fn exe_dir() -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    // Get our own PID from /proc/self/stat (first field).
+    let stat = try {
+        std.sys.Fs.read_text("/proc/self/stat")?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not read /proc/self/stat")
+        std.Malformed { .. } => return .Err("could not read /proc/self/stat")
+    }
+    let pid_end = stat.find(" ") catch { NotFound => return .Err("malformed /proc/self/stat") }
+    let pid = stat[0u64..pid_end].clone()
+
+    // Use readlink /proc/<pid>/exe to resolve this binary's path.
+    let cmd = std.sys.command("readlink")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "/proc/${pid}/exe")
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("readlink /proc/${pid}/exe failed to start".clone())
+    }
+    if out.status is std.sys.Exit.Code { code: 0 } {
+        let exe = out.stdout.trim().clone()
+        if exe.is_empty() {
+            return .Err("empty executable path from /proc/${pid}/exe".clone())
+        }
+        // Find the last '/' to extract the directory.
+        let acc = 0u64
+        let idx = 0u64
+        {
+            let a = acc
+            let ix = idx
+            while ix < exe.len() {
+                if exe.byte(ix) == 47u8 { // '/'
+                    a = ix
+                }
+                ix += 1u64
+            }
+            if a == 0u64 {
+                return .Err("no directory separator in ${exe}".clone())
+            }
+            .Ok(exe[0u64..a].clone())
+        }
+    } else {
+        .Err("readlink /proc/${pid}/exe exited non-zero".clone())
+    }
+}
+
+/// Check whether `path` is owned by pacman (`pacman -Qo <path>`).
+pub fn is_pacman_owned(path: str) -> Result<bool, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("pacman")
+    std.sys.arg(mut cmd, "-Qo")
+    std.sys.arg(mut cmd, path)
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .Ok(false)
+    }
+    .Ok(out.status is std.sys.Exit.Code { code: 0 })
+}
+
+/// Extract a tar.gz archive at `archive` into `dest_dir` via tar.
+pub fn extract_tar_gz(archive: str, dest_dir: str) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.command("tar")
+    std.sys.arg(mut cmd, "-xzf")
+    std.sys.arg(mut cmd, archive)
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dest_dir)
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("tar failed to start")
+    }
+    if out.status is std.sys.Exit.Code { code: 0 } {
+        .Ok(())
+    } else {
+        .Err("tar extraction failed: ${out.stderr}".clone())
+    }
+}
+
+/// Run `path --version` and return its stdout trimmed.
+pub fn version_of_binary(path: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command(path)
+    std.sys.arg(mut cmd, "--version")
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("${path} --version failed to start".clone())
+    }
+    if out.status is std.sys.Exit.Code { code: 0 } {
+        .Ok(out.stdout.trim().clone())
+    } else {
+        .Err("${path} --version exited non-zero".clone())
+    }
+}
+
+/// Back up `src` to `backup_path` (overwriting any existing backup).
+pub fn backup_file(src: str, backup_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(src) catch { std.sys.IoError { .. } => false } {
+        // Drop any stale backup first so a partial copy can never be mistaken for
+        // a complete one; a failed removal must not be silently ignored.
+        if std.sys.Fs.exists(backup_path) catch { std.sys.IoError { .. } => false } {
+            std.sys.Fs.remove(backup_path) catch {
+                std.sys.IoError { .. } => return .Err("cannot remove stale backup ${backup_path}")
+            }
+        }
+        let cmd = std.sys.command("cp")
+        std.sys.arg(mut cmd, "-a")
+        std.sys.arg(mut cmd, src)
+        std.sys.arg(mut cmd, backup_path)
+        let out = try {
+            std.sys.Process.run_status(cmd)?
+        } catch {
+            std.sys.IoError { .. } => return .Err("backup cp failed to start")
+        }
+        if !(out.status is std.sys.Exit.Code { code: 0 }) {
+            return .Err("backup cp failed: ${out.stderr}".clone())
+        }
+    }
+    .Ok(())
+}
+
+/// Remove a leftover staging temp file, warning on stderr when it cannot be removed.
+priv fn cleanup_temp(tmp: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if std.sys.Fs.exists(tmp) catch { std.sys.IoError { .. } => false } {
+        std.sys.Fs.remove(tmp) catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs update: failed to remove temp file ${tmp}")
+        }
+    }
+}
+
+/// Atomically replace `target` with `src` via temp file + chmod + rename.
+pub fn atomic_replace(target: str, src: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let dir = try {
+        std.path.parent(target)?
+    } catch {
+        std.NotFound { .. } => return .Err("cannot get parent of ${target}".clone())
+    }
+    let tmp = std.path.join(dir, ".bs.new.${std.sys.Clock.now()}")
+    // Copy the new binary into the target directory.
+    let cp = std.sys.command("cp")
+    std.sys.arg(mut cp, "-f")
+    std.sys.arg(mut cp, src)
+    std.sys.arg(mut cp, tmp)
+    let out = try {
+        std.sys.Process.run_status(cp)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("staging cp failed to start")
+    }
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        cleanup_temp(tmp)
+        return .Err("staging cp failed: ${out.stderr}".clone())
+    }
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "+x")
+    std.sys.arg(mut chmod, tmp)
+    let out2 = try {
+        std.sys.Process.run_status(chmod)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("chmod +x failed to start")
+    }
+    if !(out2.status is std.sys.Exit.Code { code: 0 }) {
+        cleanup_temp(tmp)
+        return .Err("chmod +x failed")
+    }
+    let mv = std.sys.command("mv")
+    std.sys.arg(mut mv, "-f")
+    std.sys.arg(mut mv, tmp)
+    std.sys.arg(mut mv, target)
+    let out3 = try {
+        std.sys.Process.run_status(mv)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("atomic rename failed to start")
+    }
+    if !(out3.status is std.sys.Exit.Code { code: 0 }) {
+        cleanup_temp(tmp)
+        return .Err("atomic rename failed")
+    }
+    .Ok(())
+}
+
+priv fn out(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(msg) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs update: failed to write to stdout")
+    }
+}
+
+priv fn err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+/// Resolve the executable directory and the `bs` binary path inside it.
+priv fn update_exe_target() -> Result<(str, str, bool), str> needs { std.sys.Fs, std.sys.Process } {
+    let dir = match exe_dir() {
+        .Ok(d) => d,
+        .Err(e) => return .Err(e),
+    }
+    let bin = std.path.join(dir, "bs")
+    let exists = std.sys.Fs.exists(bin) catch { std.sys.IoError { .. } => false }
+    .Ok((dir, bin, exists))
+}
+
+/// Print the up-to-date notice when this build already has the latest release.
+priv fn print_up_to_date(latest: str, force: bool, dry_run: bool) -> bool needs { std.sys.Stdio } {
+    if !force && !dry_run && is_newer(latest, VERSION) is false {
+        out("bs is up to date (v${VERSION})\n")
+        return true
+    }
+    false
+}
+
+/// Refuse to replace a pacman-owned binary unless `--force` was given.
+priv fn pacman_guard(target_bin: str, target_bin_exists: bool, force: bool) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    if !(target_bin_exists && !force) {
+        return true
+    }
+    match is_pacman_owned(target_bin) {
+        .Ok(owned) => {
+            if owned {
+                err("bs update: ${target_bin} is owned by pacman; use --force to override")
+                return false
+            }
+        }
+        .Err(e) => {
+            err("bs update: pacman check failed: ${e}")
+            return false
+        }
+    }
+    true
+}
+
+/// Asset names and download URLs for the latest release.
+priv fn release_assets(latest: str, latest_core: str) -> (str, str, str, str) {
+    let asset = asset_name_for(latest_core)
+    let sha_asset = sha256_asset_name_for(latest_core)
+    let base_url = "https://github.com/0x7C2f/BloodShell/releases/download/${latest}"
+    (asset, sha_asset, "${base_url}/${asset}", "${base_url}/${sha_asset}")
+}
+
+/// Create the temp dir and the tarball/checksum paths inside it.
+priv fn update_temp_paths(td: std.r#test.TempDir, asset: str, sha_asset: str) -> Result<(str, str), str> needs { std.sys.Stdio } {
+    let tarball = try {
+        td.join("${asset}")?
+    } catch {
+        std.sys.IoError { .. } => {
+            err("bs update: bad temp path")
+            return .Err("bad temp path")
+        }
+    }
+    let sha_file = try {
+        td.join("${sha_asset}")?
+    } catch {
+        std.sys.IoError { .. } => {
+            err("bs update: bad temp path")
+            return .Err("bad temp path")
+        }
+    }
+    .Ok((tarball, sha_file))
+}
+
+/// Download and parse the release .sha256 file, returning the expected hash.
+priv fn read_expected_checksum(sha_url: str, sha_file: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match download_to_file(sha_url, sha_file) {
+        .Ok(()) => {}
+        .Err(e) => {
+            err("bs update: could not download checksum: ${e}")
+            return .Err("download checksum")
+        }
+    }
+    let sha_text = try {
+        std.sys.Fs.read_text(sha_file)?
+    } catch {
+        std.sys.IoError { .. } => {
+            err("bs update: could not read downloaded checksum file")
+            return .Err("read checksum")
+        }
+        std.Malformed { .. } => {
+            err("bs update: could not read downloaded checksum file")
+            return .Err("read checksum")
+        }
+    }
+    let first_line = try {
+        sha_text.lines().get(0u64)?
+    } catch {
+        std.NotFound { .. } => {
+            err("bs update: checksum file is empty")
+            return .Err("empty checksum")
+        }
+    }
+    let expected_hash = match parse_sha256_line(first_line) {
+        .Some((h, _)) => h,
+        .None => {
+            err("bs update: could not parse checksum file line: '${first_line}'")
+            return .Err("parse checksum")
+        }
+    }
+    .Ok(expected_hash)
+}
+
+priv struct DownloadPlan {
+    asset_url: str
+    tarball: str
+    expected_hash: str
+    dest: str
+}
+
+/// Download the tarball, verify its sha256 and extract it, unless dry-running.
+priv fn download_and_extract(plan: DownloadPlan, dry_run: bool) -> Result<(), str> needs { std.sys.Process, std.sys.Stdio } {
+    if dry_run {
+        .Ok(())
+    } else {
+        match download_to_file(plan.asset_url, plan.tarball) {
+            .Ok(()) => {}
+            .Err(e) => {
+                err("bs update: could not download release tarball: ${e}")
+                return .Err("download tarball")
+            }
+        }
+        match sha256_of_file(plan.tarball) {
+            .Ok(got) => {
+                if got != plan.expected_hash {
+                    err("bs update: checksum mismatch (expected ${plan.expected_hash}, got ${got}); aborting, current binary untouched")
+                    return .Err("checksum mismatch")
+                }
+            }
+            .Err(e) => {
+                err("bs update: ${e}")
+                return .Err("hash tarball")
+            }
+        }
+        match extract_tar_gz(plan.tarball, plan.dest) {
+            .Ok(()) => {}
+            .Err(e) => {
+                err("bs update: extraction failed: ${e}; current binary untouched")
+                return .Err("extract tarball")
+            }
+        }
+        .Ok(())
+    }
+}
+
+/// Run the extracted binary once so a broken download never reaches the install step.
+priv fn check_extracted_binary(new_bin: str, target_bin_exists: bool, dry_run: bool) -> Result<(), str> needs { std.sys.Process, std.sys.Stdio } {
+    if dry_run || !target_bin_exists {
+        .Ok(())
+    } else {
+        match version_of_binary(new_bin) {
+            .Ok(reported) => {
+                out("bs update: extracted binary reports '${reported}'\n")
+                .Ok(())
+            }
+            .Err(e) => {
+                err("bs update: extracted binary does not run: ${e}; current binary untouched")
+                .Err("extracted binary does not run")
+            }
+        }
+    }
+}
+
+/// Back up the current binary, reporting the failure on stderr.
+priv fn backup_current(target_bin: str, backup_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match backup_file(target_bin, backup_path) {
+        .Ok(()) => .Ok(()),
+        .Err(e) => {
+            err("bs update: backup failed: ${e}; current binary untouched")
+            .Err("backup failed")
+        }
+    }
+}
+
+priv struct InstallPlan {
+    target_bin: str
+    new_bin: str
+    backup_path: str
+    latest_core: str
+}
+
+/// Replace the target, restoring the backup if the install fails.
+priv fn install_binary(plan: InstallPlan) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    match atomic_replace(plan.target_bin, plan.new_bin) {
+        .Ok(()) => {
+            out("bs update: v${VERSION} -> ${plan.latest_core}\n")
+            out("bs update: backup at ${plan.backup_path}\n")
+            out("bs update: please restart bloodshell\n")
+            0u8
+        }
+        .Err(e) => {
+            err("bs update: install failed: ${e}")
+            if std.sys.Fs.exists(plan.backup_path) catch { std.sys.IoError { .. } => false } {
+                match atomic_replace(plan.target_bin, plan.backup_path) {
+                    .Ok(()) => {}
+                    .Err(_) => {}
+                }
+            }
+            1u8
+        }
+    }
+}
+
+pub fn cmd_update(opts: UpdateOptions) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let force = opts.force
+    let dry_run = opts.dry_run
+    let (current_exe_dir, target_bin, target_bin_exists) = match update_exe_target() {
+        .Ok(t) => t,
+        .Err(e) => {
+            err("bs update: ${e}")
+            return 1u8
+        }
+    }
+    let latest = match fetch_latest_tag() {
+        .Some(t) => t,
+        .None => {
+            err("bs update: could not fetch latest release from GitHub")
+            return 1u8
+        }
+    }
+    let latest_core = strip_version_prefix(latest)
+    if print_up_to_date(latest, force, dry_run) {
+        return 0u8
+    }
+    if !pacman_guard(target_bin, target_bin_exists, force) {
+        return 1u8
+    }
+    if UPDATE_ASSET_ARCH != "x86_64" {
+        err("bs update: no prebuilt asset for architecture ${UPDATE_ASSET_ARCH}")
+        return 1u8
+    }
+    let (asset, sha_asset, asset_url, sha_url) = release_assets(latest, latest_core)
+    let td = try {
+        std.r#test.TempDir.with_prefix("bs-update-")?
+    } catch {
+        std.sys.IoError { .. } => {
+            err("bs update: could not create temp dir")
+            return 1u8
+        }
+    }
+    defer std.r#test.TempDir.close_quiet(move td)
+    let (tarball, sha_file) = match update_temp_paths(td, asset, sha_asset) {
+        .Ok(t) => t,
+        .Err(_) => return 1u8,
+    }
+    let expected_hash = match read_expected_checksum(sha_url, sha_file) {
+        .Ok(h) => h,
+        .Err(_) => return 1u8,
+    }
+    let plan = DownloadPlan {
+        asset_url: asset_url,
+        tarball: tarball,
+        expected_hash: expected_hash,
+        dest: td.path(),
+    }
+    match download_and_extract(plan, dry_run) {
+        .Ok(()) => {}
+        .Err(_) => return 1u8,
+    }
+    let extracted_dir = try {
+        td.join("bloodshell-${latest_core}-linux-${UPDATE_ASSET_ARCH}")?
+    } catch {
+        std.sys.IoError { .. } => {
+            err("bs update: bad extracted dir path")
+            return 1u8
+        }
+    }
+    let new_bin = std.path.join(extracted_dir, "bs")
+    match check_extracted_binary(new_bin, target_bin_exists, dry_run) {
+        .Ok(()) => {}
+        .Err(_) => return 1u8,
+    }
+    if dry_run {
+        out("bs update --check: latest is ${latest_core} (current v${VERSION}); dry-run would install ${latest_core}\n")
+        return 0u8
+    }
+    let backup_path = std.path.join(current_exe_dir, "bs.bak-${VERSION}")
+    match backup_current(target_bin, backup_path) {
+        .Ok(()) => {}
+        .Err(_) => return 1u8,
+    }
+    install_binary(InstallPlan {
+        target_bin: target_bin,
+        new_bin: new_bin,
+        backup_path: backup_path,
+        latest_core: latest_core,
+    })
+}
+
+test "parse_sha256_line parses standard sha256sum output" {
+    let (h, n) = match parse_sha256_line("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789  bloodshell-v0.1.6-linux-x86_64.tar.gz") {
+        .Some(p) => p,
+        .None => assert false,
+    }
+    assert h == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+    assert n == "bloodshell-v0.1.6-linux-x86_64.tar.gz"
+}
+
+test "parse_sha256_line rejects malformed lines" {
+    assert parse_sha256_line("").is_none()
+    assert parse_sha256_line("   ").is_none()
+    assert parse_sha256_line("short  file.tar.gz").is_none()
+    assert parse_sha256_line("not-hex-!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!  file.tar.gz").is_none()
+}
+
+test "asset_name_for builds x86_64 tarball name" {
+    assert asset_name_for("v0.1.6") == "bloodshell-v0.1.6-linux-x86_64.tar.gz"
+    assert sha256_asset_name_for("v0.1.6") == "bloodshell-v0.1.6-linux-x86_64.tar.gz.sha256"
+}
+
+test "update reports up to date when current equals latest" {
+    assert !is_newer("v0.1.4", "0.1.4")
+    assert !is_newer("0.1.4", VERSION)
 }

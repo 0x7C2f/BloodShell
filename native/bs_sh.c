@@ -2,15 +2,18 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#include <wchar.h>
 
 #define BS_HIST_CAP 256
 #define BS_HIST_LEN 512
@@ -33,6 +36,8 @@ static int g_next_job_id = 1;
 static int g_interactive_init = 0;
 static pid_t g_shell_pgid = 0;
 static struct termios g_orig_tios;
+static int g_lines = 1;       // lines occupied by the last drawn prompt+buffer
+static int g_cursor_line = 1; // 1-based line within that block holding the cursor
 
 static void hist_add(const char *line) {
     if (!line || !line[0]) return;
@@ -54,6 +59,7 @@ static int hist_file_path(char *buf, size_t cap) {
 }
 
 void bs_sh_init(void) {
+    setlocale(LC_ALL, "");
     if (g_interactive_init) return;
     g_interactive_init = 1;
     if (isatty(STDIN_FILENO)) {
@@ -103,13 +109,156 @@ void bs_sh_history_print(void) {
     fflush(stdout);
 }
 
+static int term_cols(void) {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+        return (int)ws.ws_col;
+    return 80;
+}
+
+/* Decode one UTF-8 character at p. *adv receives the byte count consumed and
+ * the return value is the character's display width: 0 for non-printable,
+ * 1 for invalid UTF-8 (the byte is emitted as-is). */
+static int utf8_char_info(const unsigned char *p, int remaining, int *adv) {
+    unsigned char c = p[0];
+    int extra;
+    if (c < 0x80) {
+        *adv = 1;
+        return c == 0 ? 0 : 1;
+    }
+    if ((c & 0xE0) == 0xC0) extra = 1;
+    else if ((c & 0xF0) == 0xE0) extra = 2;
+    else if ((c & 0xF8) == 0xF0) extra = 3;
+    else { *adv = 1; return 1; } /* stray continuation byte / bad lead */
+    if (remaining < 1 + extra) { *adv = 1; return 1; }
+    for (int i = 1; i <= extra; i++)
+        if ((p[i] & 0xC0) != 0x80) { *adv = 1; return 1; }
+    mbstate_t st;
+    memset(&st, 0, sizeof(st));
+    wchar_t wc;
+    size_t r = mbrtowc(&wc, (const char *)p, (size_t)remaining, &st);
+    if (r == (size_t)-1 || r == (size_t)-2) { *adv = 1; return 1; }
+    if (r == 0) { *adv = 1; return 0; }
+    int w = wcwidth(wc);
+    *adv = (int)r;
+    return w < 0 ? 0 : w;
+}
+
+/* Display width of the first n bytes of s (n < 0 means NUL-terminated).
+ * ANSI CSI sequences (ESC '[' .. final byte 0x40-0x7e) carry no width. */
+static int vis_width_n(const char *s, int n) {
+    if (!s) return 0;
+    if (n < 0) n = (int)strlen(s);
+    int width = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    int remaining = n;
+    while (remaining > 0) {
+        if (p[0] == 0x1b && remaining >= 2 && p[1] == '[') {
+            int i = 2;
+            while (i < remaining && !(p[i] >= 0x40 && p[i] <= 0x7e)) i++;
+            if (i < remaining) {
+                p += i + 1;
+                remaining -= i + 1;
+                continue;
+            }
+            break; /* unterminated CSI: ignore the tail */
+        }
+        int adv = 0;
+        width += utf8_char_info(p, remaining, &adv);
+        p += adv;
+        remaining -= adv;
+    }
+    return width;
+}
+
+static int vis_width(const char *s) {
+    return s ? vis_width_n(s, -1) : 0;
+}
+
+/* Emit s[0..n) to stdout, wrapping at cols columns. ANSI CSI sequences are
+ * emitted verbatim without consuming width; invalid UTF-8 emits one byte and
+ * counts as one column. *col receives the next write column. */
+static void print_text(const char *s, int n, int cols, int *col) {
+    if (!s) return;
+    if (n < 0) n = (int)strlen(s);
+    const unsigned char *p = (const unsigned char *)s;
+    int remaining = n;
+    while (remaining > 0) {
+        if (p[0] == 0x1b && remaining >= 2 && p[1] == '[') {
+            int i = 2;
+            while (i < remaining && !(p[i] >= 0x40 && p[i] <= 0x7e)) i++;
+            if (i < remaining) {
+                fwrite(p, 1, (size_t)(i + 1), stdout);
+                p += i + 1;
+                remaining -= i + 1;
+                continue;
+            }
+        }
+        int adv = 0;
+        int w = utf8_char_info(p, remaining, &adv);
+        if (w > 0 && *col + w > cols) {
+            fputs("\r\n\x1b[2K", stdout);
+            *col = 0;
+        }
+        fwrite(p, 1, (size_t)adv, stdout);
+        *col += w;
+        p += adv;
+        remaining -= adv;
+    }
+}
+
+/* Redraw prompt+buf with the cursor at index cur. The previous drawing is a
+ * g_lines-line block whose cursor sits on g_cursor_line; move to its top,
+ * erase every line of the block, reprint with manual wrapping, then place the
+ * cursor at cur (possibly on an earlier line than the block end). */
 static void redraw_line(const char *prompt, const char *buf, int len, int cur) {
-    fprintf(stdout, "\r\x1b[2K%s%.*s", prompt, len, buf);
-    int back = len - cur;
-    if (back > 0) {
-        fprintf(stdout, "\x1b[%dD", back);
+    int cols = term_cols();
+    int pw = vis_width(prompt);
+    int bv = vis_width_n(buf, len);
+    int total = pw + bv;
+    int new_lines = total <= 0 ? 1 : 1 + (total - 1) / cols;
+    int cur_vis = pw + vis_width_n(buf, cur);
+    int new_cursor_line = cur_vis <= 0 ? 1 : 1 + (cur_vis - 1) / cols;
+
+    if (g_cursor_line > 1)
+        printf("\x1b[%dA", g_cursor_line - 1);
+    fputs("\r", stdout);
+
+    fputs("\x1b[2K", stdout);
+    for (int i = 1; i < g_lines; i++)
+        fputs("\r\n\x1b[2K", stdout);
+    if (g_lines > 1)
+        printf("\x1b[%dA", g_lines - 1);
+    fputs("\r", stdout);
+
+    int col = 0;
+    print_text(prompt, -1, cols, &col);
+    print_text(buf, len, cols, &col);
+
+    int cur_buf_vis = vis_width_n(buf, cur);
+    if (cur != len) {
+        int line = (pw + cur_buf_vis) / cols + 1;
+        int c = (pw + cur_buf_vis) % cols;
+        if (c == 0 && pw + cur_buf_vis > 0) {
+            line = (pw + cur_buf_vis) / cols;
+            c = 0;
+        }
+        if (line == new_lines) {
+            int back = bv - cur_buf_vis;
+            if (back > 0)
+                printf("\x1b[%dD", back);
+        } else {
+            if (line < new_lines)
+                printf("\x1b[%dA", new_lines - line);
+            fputs("\r", stdout);
+            if (c > 0)
+                printf("\x1b[%dC", c);
+        }
     }
     fflush(stdout);
+
+    g_lines = new_lines;
+    g_cursor_line = new_cursor_line;
 }
 
 static int try_complete(char *buf, int *len, int *cur, int cap) {
@@ -240,8 +389,14 @@ int32_t bs_sh_readline(const char *prompt, uint8_t *out, int32_t cap) {
     int cur = 0;
     int hidx = g_hist_count;
     buf[0] = '\0';
-    fputs(prompt, stdout);
+    int cols = term_cols();
+    int col = 0;
+    fputs("\r\x1b[2K", stdout);
+    print_text(prompt, -1, cols, &col);
     fflush(stdout);
+    g_lines = col <= 0 ? 1 : 1 + (col - 1) / cols;
+    int pw = vis_width(prompt);
+    g_cursor_line = pw <= 0 ? 1 : 1 + (pw - 1) / cols;
 
     int32_t ret = 0;
     for (;;) {
@@ -274,6 +429,8 @@ int32_t bs_sh_readline(const char *prompt, uint8_t *out, int32_t cap) {
         }
         if (c == 12) { // Ctrl+L
             fputs("\x1b[2J\x1b[H", stdout);
+            g_lines = 1;
+            g_cursor_line = 1;
             redraw_line(prompt, buf, len, cur);
             continue;
         }
@@ -289,7 +446,13 @@ int32_t bs_sh_readline(const char *prompt, uint8_t *out, int32_t cap) {
         }
         if (c == '\t') {
             int cr = try_complete(buf, &len, &cur, cap);
-            if (cr > 0) redraw_line(prompt, buf, len, cur);
+            if (cr > 0) {
+                if (cr == 2) { // option lines were printed below; block restarts here
+                    g_lines = 1;
+                    g_cursor_line = 1;
+                }
+                redraw_line(prompt, buf, len, cur);
+            }
             continue;
         }
         if (c == 127 || c == 8) { // Backspace

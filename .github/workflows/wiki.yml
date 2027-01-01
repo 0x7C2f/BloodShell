@@ -10,17 +10,23 @@ on:
       - ".github/workflows/wiki.yml"
   workflow_dispatch:
 
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   rebuild:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Rebuild docs/wiki.html from README.md and wiki/*.md
         env:
@@ -59,15 +65,19 @@ jobs:
               else:
                   md = (WIKI_DIR / fname).read_text(encoding="utf-8").replace("\u2014", "-")
               pages.append({"id": pid, "title": title, "group": group, "file": fname, "md": md})
-          payload = json.dumps(pages, ensure_ascii=False).replace("</", "<\\/")
+          payload = (
+              json.dumps(pages, ensure_ascii=False)
+              .replace("<", "\\u003c")
+              .replace("\u2028", "\\u2028")
+              .replace("\u2029", "\\u2029")
+          )
 
           html = OUT_HTML.read_text(encoding="utf-8")
           new_html, count = re.subn(
-              r"const PAGES = \[.*?\];",
+              r"const PAGES = \[.*\];",
               lambda _: f"const PAGES = {payload};",
               html,
               count=1,
-              flags=re.S,
           )
           if count != 1:
               raise RuntimeError("Could not locate 'const PAGES = [...];' in docs/wiki.html")
@@ -88,6 +98,7 @@ jobs:
           git add docs/wiki.html
           git commit -m "docs: rebuild wiki.html from README and wiki [skip ci]"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git pull --rebase origin main
           git push origin main
 
       - name: Sync README.md and wiki/*.md to GitHub Wiki
@@ -116,8 +127,14 @@ jobs:
           readme = re.sub(r"\[([^\]]+)\]\(wiki/([^)#]+)\.md\)", r"[[\2|\1]]", readme)
           (wiki_out / "Home.md").write_text(readme, encoding="utf-8")
 
+          expected = {"Home.md"}
           for src in Path("wiki").glob("*.md"):
               shutil.copy2(src, wiki_out / src.name)
+              expected.add(src.name)
+
+          for existing in wiki_out.glob("*.md"):
+              if existing.name not in expected and not existing.name.startswith("_"):
+                  existing.unlink()
           PY
           cd "$wiki_tmp/wiki"
           if git status --porcelain | grep -q .; then

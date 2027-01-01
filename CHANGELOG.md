@@ -5,6 +5,7 @@ Notable changes to BloodShell.
 ## v0.1.5 (2026-12-30)
 
 - chore: declare explicit package capabilities in package.blood ([`e6b11c6`](https://github.com/0x7C2f/bloodshell/commit/e6b11c6))
+- feat: add `bs update` self-update command that fetches the latest linux-x86_64 release from GitHub, verifies the tarball SHA-256 against the release's `.sha256` asset, extracts, backs up the current binary, and atomically installs it (`bs update`, `bs update --check`, `bs update --force`, `bs update --dry-run`)
 
 ## v0.1.4 (2026-12-30)
 

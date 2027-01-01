@@ -1,0 +1,73 @@
+namespace bloodshell
+
+test "child_env_policy: unset or dumb TERM gets truecolor defaults" {
+    for term in ["", "dumb"] {
+        match child_env_policy("", term) {
+            .Overlay { set, .. } => {
+                let has_term = false
+                let has_colorterm = false
+                let has_fastfetch = false
+                for pair in set {
+                    if pair.0 == "TERM" && pair.1 == "xterm-256color" {
+                        has_term = true
+                    }
+                    if pair.0 == "COLORTERM" && pair.1 == "truecolor" {
+                        has_colorterm = true
+                    }
+                    if pair.0 == "FASTFETCH_RAN" && pair.1 == "1" {
+                        has_fastfetch = true
+                    }
+                }
+                assert has_term
+                assert has_colorterm
+                assert has_fastfetch
+            }
+            .Inherit => assert false,
+            .Clear(_) => assert false,
+        }
+    }
+}
+
+test "child_env_policy: explicit TERM is not overridden" {
+    for term in ["xterm-kitty", "screen-256color", "xterm-256color"] {
+        match child_env_policy("", term) {
+            .Overlay { set, .. } => {
+                let overrides_term = false
+                let overrides_colorterm = false
+                for pair in set {
+                    if pair.0 == "TERM" {
+                        overrides_term = true
+                    }
+                    if pair.0 == "COLORTERM" {
+                        overrides_colorterm = true
+                    }
+                }
+                assert !overrides_term
+                assert !overrides_colorterm
+            }
+            .Inherit => assert false,
+            .Clear(_) => assert false,
+        }
+    }
+}
+
+test "child_env_policy: exec_prog gets defaults without FASTFETCH_RAN" {
+    match child_env_policy("/bin/true", "") {
+        .Overlay { set, .. } => {
+            let has_term = false
+            let has_fastfetch = false
+            for pair in set {
+                if pair.0 == "TERM" && pair.1 == "xterm-256color" {
+                    has_term = true
+                }
+                if pair.0 == "FASTFETCH_RAN" {
+                    has_fastfetch = true
+                }
+            }
+            assert has_term
+            assert !has_fastfetch
+        }
+        .Inherit => assert false,
+        .Clear(_) => assert false,
+    }
+}

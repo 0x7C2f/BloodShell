@@ -16,7 +16,7 @@ A minimal native terminal emulator written in [Blood](https://blood-lang.org), b
 - Non-blocking PTY spawning, truecolor VT emulation, keyboard/mouse/IME input, clipboard, resize, and title updates
 - HarfBuzz text shaping with code ligatures and Nerd Font Mono fallback (`FiraCode` → `Hack` → `DejaVu Sans Mono`)
 - Scriptable CLI (`-e`, `-c`, `--cwd`, `--title`, `--config`, `--font`, `--theme`, `--size`)
-- Daily cached update banner on interactive startup (`~/.bs/update.cache`)
+- Daily cached update banner on interactive startup (`~/.bs/update.cache`), and `bs update` using system tools (`sha256sum`, `curl`, `tar`, `readlink`, `pacman`, `cp`, `chmod`, `mv`) with argument lists and no shell
 
 ## Install
 

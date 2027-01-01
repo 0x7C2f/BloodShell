@@ -195,11 +195,13 @@ priv fn apply_pane_style(
     pane.feed(std.bytes.of_str(seq).view_of(), now_ns, mut actions)
 }
 
-priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh, http.Client } {
-    let home_dir = pick_home()
-    let fallback_shell = pick_shell()
-    let raw_args = std.os.args()
-    let pre = parse_args(raw_args.view_of(), move default_config(fallback_shell, home_dir))
+/// Run `bs update` with the flags parsed from the command line.
+priv fn run_update(force: bool, dry_run: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    cmd_update(UpdateOptions { force: force, dry_run: dry_run })
+}
+
+/// Print the help or version notice; 0/1 is the exit status, 2 means fall through.
+priv fn print_help_or_version(pre: BsConfig) -> u8 needs { std.sys.Stdio } {
     if pre.show_help {
         let _ = std.sys.Stdio.write_out(help_text()) catch { std.sys.IoError { .. } => return 1u8 }
         return 0u8
@@ -207,6 +209,21 @@ priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.o
     if pre.show_version {
         let _ = std.sys.Stdio.write_out("bs ${VERSION}\n") catch { std.sys.IoError { .. } => return 1u8 }
         return 0u8
+    }
+    2u8
+}
+
+priv fn run_shell() -> u8 needs { std.sys.Host, ui.WindowHost, pty.PtySys, std.os.Libc, BsWl, BsSh, http.Client } {
+    let home_dir = pick_home()
+    let fallback_shell = pick_shell()
+    let raw_args = std.os.args()
+    let pre = parse_args(raw_args.view_of(), move default_config(fallback_shell, home_dir))
+    let pre_rc = print_help_or_version(pre)
+    if pre_rc != 2u8 {
+        return pre_rc
+    }
+    if pre.do_update {
+        return run_update(pre.update_force, pre.update_dry_run)
     }
     if pre.shell_mode {
         let cmd = if pre.exec_args.len() >= 1u64 { pre.exec_args[pre.exec_args.len() - 1u64] } else { "" }

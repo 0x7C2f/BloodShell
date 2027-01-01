@@ -23,6 +23,8 @@ extern service BsWl {
     fn wait_event(pty_fd: i32, timeout_ms: i32) -> i32 = "bs_wl_wait_event"
     fn poll_key(mut out: [u8], cap: i32) -> i32 = "bs_wl_poll_key"
     fn poll_click(mut out_col: i32, mut out_row: i32, mut out_ctrl: i32) -> i32 = "bs_wl_poll_click"
+    fn poll_scroll() -> i32 = "bs_wl_poll_scroll"
+    fn set_alt_screen(on: i32) = "bs_wl_set_alt_screen"
     fn open_url(url: std.ffi.CStr) = "bs_wl_open_url"
     fn set_title(title: std.ffi.CStr) = "bs_wl_set_title"
     fn win_w() -> i32 = "bs_wl_win_w"
@@ -168,7 +170,7 @@ priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { Bs
         }
     }
     let cur = term.cursor()
-    if cur.visible {
+    if cur.visible && term.viewport_offset() == 0u64 {
         let shape: i32 = match cur.shape {
             .Block => 0i32
             .Underline => 1i32
@@ -191,6 +193,36 @@ pub struct ShmReloadCtx {
     raw_args: Vec<str>
 }
 
+/// Child environment policy for the wl_shm backend. TERM/COLORTERM fall back to
+/// xterm-256color/truecolor when TERM is unset or "dumb" (otherwise the child
+/// runs monochrome); an explicit TERM is passed through untouched so a deliberate
+/// terminal (e.g. xterm-kitty, screen-256color) wins. The shell case also marks
+/// FASTFETCH_RAN for the default spawn.
+pub fn child_env_policy(exec_prog: str, term: str) -> pty.EnvPolicy {
+    let term_needs_default = term.is_empty() || term == "dumb"
+    if exec_prog.is_empty() {
+        if term_needs_default {
+            pty.EnvPolicy.Overlay {
+                set: [
+                    ("FASTFETCH_RAN", "1"),
+                    ("TERM", "xterm-256color"),
+                    ("COLORTERM", "truecolor"),
+                ],
+                unset: [],
+            }
+        } else {
+            pty.EnvPolicy.Overlay { set: [("FASTFETCH_RAN", "1")], unset: [] }
+        }
+    } else if term_needs_default {
+        pty.EnvPolicy.Overlay {
+            set: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
+            unset: [],
+        }
+    } else {
+        pty.EnvPolicy.Inherit
+    }
+}
+
 pub fn run_shm_shell(
     move cfg: BsConfig,
     program: str,
@@ -209,11 +241,10 @@ pub fn run_shm_shell(
         cfg.pad_x.to_i32(),
         cfg.pad_y.to_i32(),
     )
-    let env_policy = if cfg.exec_prog.is_empty() {
-        pty.EnvPolicy.Overlay { set: [("FASTFETCH_RAN", "1")], unset: [] }
-    } else {
-        pty.EnvPolicy.Inherit
-    }
+    // TERM/COLORTERM defaults: a missing or dumb TERM leaves the child in
+    // monochrome mode, so fall back to a 256-color/truecolor environment. An
+    // explicit TERM (e.g. xterm-kitty or screen-256color) is never overridden.
+    let env_policy = child_env_policy(cfg.exec_prog, std.sys.Env.var("TERM") ?? "")
     let font_cache_flag: i32 = if cfg.font_cache { 1i32 } else { 0i32 }
 
     let early_pty: Option<pty.Pty> = if cfg.early_pty {
@@ -313,6 +344,7 @@ pub fn run_shm_shell(
 
         while running && !p.is_eof() {
             let now_ns = std.sys.Clock.now()
+            BsWl.set_alt_screen(if term.is_alt_screen() { 1i32 } else { 0i32 })
             if now_ns - last_cfg_check_ns >= 250000000u64 {
                 last_cfg_check_ns = now_ns
                 let next_stamp = config_stamp(reload_ctx.home_dir, reload_ctx.explicit_config_path)
@@ -403,6 +435,12 @@ pub fn run_shm_shell(
                         break
                     }
                 }
+            }
+
+            let scroll_lines = BsWl.poll_scroll()
+            if scroll_lines != 0i32 {
+                term.scroll(vt.ScrollTarget.Delta(scroll_lines.to_i64()))
+                dirty = true
             }
 
             // Open OSC 8 hyperlinks or plain URLs on Left-Click (when not in mouse-tracking mode) or Ctrl+Left-Click
