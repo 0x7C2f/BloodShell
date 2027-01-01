@@ -1,113 +1,180 @@
-name: Release
+name: Release Pipeline
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    paths:
+      - "*.blood"
+      - "native/bs_wl.c"
+      - "package.lock"
+      - "install.sh"
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semver bump level (ignored on tag refs or changelog_only)"
+        required: true
+        default: "patch"
+        type: choice
+        options: [patch, minor, major]
+      changelog_only:
+        description: "Only regenerate CHANGELOG.md and docs/changelog.json"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
+  ci:
+    if: github.event.inputs.changelog_only != 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  tag:
+    needs: ci
+    if: github.ref == 'refs/heads/main' && github.event.inputs.changelog_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Compute next version tag
+        id: bump
+        env:
+          DISPATCH_BUMP: ${{ github.event.inputs.bump }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          existing = git("tag", "--points-at", "HEAD")
+          if any(re.match(r"^v\d+\.\d+\.\d+$", t) for t in existing.splitlines()):
+              print(f"HEAD already tagged: {existing}")
+              sys.exit(0)
+
+          tags = [
+              t for t in git("tag", "--sort=version:refname").splitlines()
+              if re.match(r"^v\d+\.\d+\.\d+$", t)
+          ]
+          latest = tags[-1] if tags else "v0.0.0"
+          major, minor, patch = [int(x) for x in latest[1:].split(".")]
+
+          bump = os.environ.get("DISPATCH_BUMP", "").strip()
+          if not bump:
+              log = git("log", f"{latest}..HEAD" if tags else "HEAD", "--pretty=%B%x00")
+              msgs = [m.strip() for m in log.split("\0") if m.strip()]
+              has = lambda p: any(re.search(p, m, re.I | re.M) for m in msgs)
+              if has(r"^(\w+(\([^)]*\))?!:|BREAKING[ -]CHANGE:|major:)"):
+                  bump = "major"
+              elif has(r"^(feat(\([^)]*\))?:|minor:)"):
+                  bump = "minor"
+              else:
+                  bump = "patch"
+
+          if bump == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif bump == "minor":
+              minor, patch = minor + 1, 0
+          else:
+              patch += 1
+
+          new_tag = f"v{major}.{minor}.{patch}"
+          print(f"Bumping {latest} -> {new_tag} ({bump})")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={new_tag}\n")
+          PY
+
+      - name: Sync version, commit, and push tag
+        if: steps.bump.outputs.tag != ''
+        env:
+          NEW_TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ver="${NEW_TAG#v}"
+          python3 - "$ver" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          ver = sys.argv[1]
+          def replace_once(path, pattern, repl):
+              p = Path(path)
+              updated, count = re.subn(pattern, repl, p.read_text(encoding="utf-8"), count=1, flags=re.M)
+              if count != 1:
+                  raise SystemExit(f"could not update version in {path}")
+              p.write_text(updated, encoding="utf-8")
+
+          replace_once("package.blood", r'^(\s*version:\s*")[^"]+(")', rf'\g<1>{ver}\g<2>')
+          replace_once("update.blood", r'^(pub const VERSION: str = ")[^"]+(")', rf'\g<1>{ver}\g<2>')
+          PY
+          git add package.blood update.blood
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync version to ${NEW_TAG}"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+          git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
+          git push origin "$NEW_TAG"
+
   build-linux-x86_64:
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ci, tag]
+    if: |
+      always() &&
+      needs.ci.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || needs.tag.outputs.tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
 
-      - name: Install system build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang curl unzip gnupg ca-certificates \
-            libwayland-dev libxcb1-dev libxkbcommon-dev \
-            libfreetype-dev libharfbuzz-dev libfontconfig1-dev \
-            libvulkan-dev
-          if ! echo '#embed "/dev/null"' | clang -std=c23 -E - >/dev/null 2>&1; then
-            if apt-cache show clang-20 >/dev/null 2>&1; then
-              sudo apt-get install -y --no-install-recommends clang-20
-              echo "BLOOD_CC=clang-20" >> "$GITHUB_ENV"
-            elif apt-cache show clang-19 >/dev/null 2>&1; then
-              sudo apt-get install -y --no-install-recommends clang-19
-              echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
-            else
-              tmp_key="$(mktemp)"
-              curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$tmp_key"
-              fpr="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '$1 == "fpr" { print $10; exit }')"
-              if [ "$fpr" != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421" ]; then
-                echo "Unexpected LLVM GPG fingerprint: $fpr" >&2
-                rm -f "$tmp_key"
-                exit 1
-              fi
-              gpg --dearmor < "$tmp_key" | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
-              rm -f "$tmp_key"
-              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" \
-                | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends clang-20
-              echo "BLOOD_CC=clang-20" >> "$GITHUB_ENV"
-            fi
-          fi
+      - uses: ./.github/actions/setup-blood
 
-      - name: Install wgpu-native v29.0.1.1
+      - name: Build release tarball
         run: |
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          curl -fsSL -o "$tmp/wgpu.zip" \
-            "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip"
-          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $tmp/wgpu.zip" | sha256sum -c -
-          unzip -q -o "$tmp/wgpu.zip" -d "$tmp/wgpu"
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp -r "$tmp/wgpu/include/webgpu" /usr/local/include/
-          sudo cp "$tmp/wgpu/lib/libwgpu_native."* /usr/local/lib/
-          sudo ldconfig
-
-      - name: Install Blood 0.0.28
-        run: |
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          archive="blood-0.0.28-linux-x86_64.tar.gz"
-          curl -fsSL -o "$tmp/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v0.0.28/$archive"
-          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $tmp/$archive" | sha256sum -c -
-          sudo mkdir -p /opt/blood
-          sudo tar -xzf "$tmp/$archive" -C /opt/blood
-          sudo ln -sf /opt/blood/blood /usr/local/bin/blood
-
-      - name: Check, test, lint, and build release tarball
-        run: |
-          ver="${GITHUB_REF_NAME#v}"
-          blood check
-          blood test
-          blood lint
+          ver="${RELEASE_TAG#v}"
           stage="bloodshell-${ver}-linux-x86_64"
           mkdir -p "$stage"
           blood build --release -o "$stage/bs"
           ln -s bs "$stage/bloodshell"
           cp LICENSE README.md "$stage/"
-          cat > "$stage/bloodshell.desktop" <<'EOF'
+          cat > "$stage/bloodshell.desktop" <<'DESKTOP'
           [Desktop Entry]
           Type=Application
           Name=BloodShell
           GenericName=Terminal Emulator
           Comment=Minimal native GPU terminal emulator written in Blood
-          Exec=/usr/bin/bs
+          Exec=bs
           Icon=utilities-terminal
           Terminal=false
           Categories=System;TerminalEmulator;
           StartupWMClass=BloodShell
           NoDisplay=false
-          EOF
+          DESKTOP
           tar -czf "${stage}.tar.gz" "$stage"
           sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
 
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-linux-x86_64
           path: |
@@ -117,33 +184,72 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: build-linux-x86_64
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [tag, build-linux-x86_64]
+    if: needs.build-linux-x86_64.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+
+      - name: Publish GitHub Release (idempotent)
+        run: |
+          ver="${RELEASE_TAG#v}"
+          stage="bloodshell-${ver}-linux-x86_64"
+          sha256sum -c "${stage}.tar.gz.sha256"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${stage}.tar.gz" "${stage}.tar.gz.sha256" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "${stage}.tar.gz" \
+              "${stage}.tar.gz.sha256" \
+              --verify-tag \
+              --title "BloodShell ${RELEASE_TAG}" \
+              --generate-notes
+          fi
+
+  changelog:
+    needs: [tag]
+    if: |
+      always() &&
+      (github.event.inputs.changelog_only == 'true' || needs.tag.outputs.tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: main
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: true
 
-      - name: Download release artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Generate CHANGELOG.md
+        uses: orhun/git-cliff-action@v4
         with:
-          name: release-linux-x86_64
+          config: cliff.toml
+          args: --include-path "*.blood" --include-path "native/bs_wl.c" --include-path "package.lock" --include-path "install.sh" --output CHANGELOG.md
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Generate docs/changelog.json
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --include-path "*.blood" --include-path "native/bs_wl.c" --include-path "package.lock" --include-path "install.sh" --context --output docs/changelog.json
+
+      - name: Commit and push changelog
         run: |
-          ver="${GITHUB_REF_NAME#v}"
-          stage="bloodshell-${ver}-linux-x86_64"
-          sha256sum -c "${stage}.tar.gz.sha256"
-          gh release create "$GITHUB_REF_NAME" \
-            "${stage}.tar.gz" \
-            "${stage}.tar.gz.sha256" \
-            --verify-tag \
-            --title "BloodShell ${GITHUB_REF_NAME}" \
-            --generate-notes
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md docs/changelog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "changelog: update CHANGELOG.md and docs/changelog.json"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi

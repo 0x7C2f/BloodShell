@@ -1,33 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 1. Block any commit containing an emdash (U+2014) in staged text files.
 emdash="$(printf '\xe2\x80\x94')"
-matches="$(git diff --cached --text -U0 | grep -E '^\+[^+]' | grep -n "$emdash" || true)"
 
-if [[ -n "$matches" ]]; then
+if git diff --cached -U0 --diff-filter=ACM | grep -E '^\+[^+]' | grep -qF "$emdash"; then
   echo "error: commit blocked: emdash (U+2014) found in staged changes:" >&2
-  git diff --cached --name-only | while IFS= read -r file; do
-    [[ -f "$file" ]] || continue
-    if grep -q "$emdash" "$file"; then
-      grep -n "$emdash" "$file" | sed "s|^|  ${file}:|" >&2
+  while IFS= read -r -d '' file; do
+    if git diff --cached -U0 -- "$file" | grep -E '^\+[^+]' | grep -qF "$emdash"; then
+      git show ":$file" | grep -nF "$emdash" | sed "s|^|  ${file}:|" >&2 || true
     fi
-  done
+  done < <(git diff --cached --name-only -z --diff-filter=ACM)
   exit 1
 fi
 
-# 2. Validate CHANGELOG.md when staged.
-if git diff --cached --name-only | grep -qx 'CHANGELOG.md'; then
-  first_line="$(git show :CHANGELOG.md | head -n 1 | tr -d '\r')"
+if git diff --cached --name-only --diff-filter=ACM | grep -qx 'CHANGELOG.md'; then
+  staged_cl="$(git show :CHANGELOG.md)"
+  first_line="$(printf '%s\n' "$staged_cl" | head -n 1 | tr -d '\r')"
   if [[ "$first_line" != "# Changelog" ]]; then
     echo "error: commit blocked: CHANGELOG.md must start with '# Changelog'" >&2
     exit 1
   fi
-  if git show :CHANGELOG.md | grep -qiE '\b(seamlessly|comprehensive|delve|elevate|robust|cutting-edge|revolutionize|leverage|empower|streamline|effortlessly|game-changer)\b'; then
+  if printf '%s\n' "$staged_cl" | grep -qiE '\b(seamlessly|comprehensive|delve|elevate|robust|cutting-edge|revolutionize|leverage|empower|streamline|effortlessly|game-changer)\b'; then
     echo "error: commit blocked: buzzword/slop wording found in CHANGELOG.md" >&2
     exit 1
   fi
-  if git show :CHANGELOG.md | grep -qE '^- *$'; then
+  if printf '%s\n' "$staged_cl" | grep -qE '^- *$'; then
     echo "error: commit blocked: empty bullet entry found in CHANGELOG.md" >&2
     exit 1
   fi
