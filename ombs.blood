@@ -1,0 +1,436 @@
+namespace bloodshell
+
+// Oh-My-Zsh inspired features for BloodShell's built-in shell (bs --shell):
+// - Prompt themes (blood, robbyrussell, minimal, agnoster) with git branch,
+//   dirty indicator, and last exit status.
+// - Smart navigation (.. / ... / .... shortcuts, cd -, directory stack).
+// - Blood plugins (git, common, blood-bank) with arxhr007/blood-bank alias
+//   integration and ~/.local/share/blood-bank/aliases auto-loading.
+
+/// Parse the contents of a `.git/HEAD` file into a short branch/commit label.
+pub fn parse_git_head(content: str) -> str {
+    let s = content.trim()
+    if s.starts_with("ref: refs/heads/") {
+        return s[16u64..s.len()].trim()
+    }
+    if s.starts_with("ref: ") {
+        let r = s[5u64..s.len()].trim()
+        let slash = r.rfind("/") catch { NotFound => return r }
+        return r[(slash + 1u64)..r.len()].clone()
+    }
+    if s.len() >= 7u64 {
+        return s[0u64..7u64].clone()
+    }
+    s
+}
+
+/// Find the git branch for `cwd` by walking parent directories for `.git/HEAD`.
+pub fn find_git_branch(cwd: str) -> str needs { std.sys.Fs } {
+    let dir = cwd.clone()
+    let guard: u64 = 0u64
+    while !dir.is_empty() && guard < 32u64 {
+        let head_path = std.path.join(dir, ".git/HEAD")
+        let exists = std.sys.Fs.exists(head_path) catch { std.sys.IoError { .. } => false }
+        if exists {
+            let text = std.sys.Fs.read_text(head_path) catch {
+                std.sys.IoError { .. } => return ""
+                std.Malformed { .. } => return ""
+            }
+            return parse_git_head(text)
+        }
+        if dir == "/" {
+            break
+        }
+        let parent = std.path.parent(dir) catch { NotFound => break }
+        if parent == dir || parent.is_empty() {
+            break
+        }
+        dir = parent
+        guard += 1u64
+    }
+    ""
+}
+
+priv fn shorten_cwd(cwd: str, home: str) -> str {
+    if !home.is_empty() && cwd == home {
+        "~"
+    } else if !home.is_empty() && cwd.starts_with("$home/") {
+        let tail = cwd[home.len()..cwd.len()].clone()
+        "~$tail"
+    } else {
+        cwd
+    }
+}
+
+priv fn dir_basename(cwd: str, home: str) -> str {
+    let shown = shorten_cwd(cwd, home)
+    if shown == "~" || shown == "/" {
+        return shown
+    }
+    let slash = shown.rfind("/") catch { NotFound => return shown }
+    if slash + 1u64 >= shown.len() {
+        return shown
+    }
+    shown[(slash + 1u64)..shown.len()].clone()
+}
+
+/// List of built-in prompt themes.
+pub fn ombs_theme_names() -> Vec<str> {
+    ["blood", "robbyrussell", "minimal", "agnoster"]
+}
+
+priv fn render_robbyrussell(base: str, git_branch: str, git_dirty: bool, ok: bool) -> str {
+    let e = std.text.from_scalar(27u32)
+    let arrow = if ok { "$e[1;32m➜$e[0m" } else { "$e[1;31m➜$e[0m" }
+    let dir_part = "$e[1;36m$base$e[0m"
+    if git_branch.is_empty() {
+        return "$arrow  $dir_part "
+    }
+    let dirty_s = if git_dirty { " $e[33m✗$e[0m" } else { "" }
+    "$arrow  $dir_part $e[1;34mgit:($e[31m$git_branch$e[1;34m)$e[0m$dirty_s "
+}
+
+priv fn render_minimal(shown: str, git_branch: str, git_dirty: bool, ok: bool) -> str {
+    let e = std.text.from_scalar(27u32)
+    let sym = if ok { "$" } else { "$e[31m$$e[0m" }
+    if git_branch.is_empty() {
+        return "$shown $sym "
+    }
+    let star = if git_dirty { "*" } else { "" }
+    "$shown ($git_branch$star) $sym "
+}
+
+priv fn render_agnoster(shown: str, git_branch: str, git_dirty: bool, last_status: i32) -> str {
+    let e = std.text.from_scalar(27u32)
+    let status_part = if last_status == 0i32 { "" } else { "$e[41;37m ✘ $last_status $e[0m" }
+    let dir_part = "$e[44;30m $shown $e[0m"
+    if git_branch.is_empty() {
+        return "$status_part$dir_part "
+    }
+    let bg = if git_dirty { "43;30" } else { "42;30" }
+    let mark = if git_dirty { " ●" } else { "" }
+    "$status_part$dir_part$e[${bg}m  $git_branch$mark $e[0m "
+}
+
+priv fn render_blood(shown: str, git_branch: str, git_dirty: bool, ok: bool) -> str {
+    let e = std.text.from_scalar(27u32)
+    let sym_color = if ok { "220;38;38" } else { "248;113;113" }
+    if git_branch.is_empty() {
+        return "$e[1;38;2;${sym_color}mλ$e[0m $e[38;2;161;161;170m$shown$e[0m "
+    }
+    let dirty_s = if git_dirty { "$e[38;2;250;204;21m*$e[0m" } else { "" }
+    "$e[1;38;2;${sym_color}mλ$e[0m $e[38;2;161;161;170m$shown$e[0m $e[38;2;113;113;122m($e[38;2;248;113;113m$git_branch$dirty_s$e[38;2;113;113;122m)$e[0m "
+}
+
+/// Render the shell prompt for the selected theme.
+pub fn render_prompt(
+    theme: str,
+    cwd: str,
+    home: str,
+    git_branch: str,
+    git_dirty: bool,
+    last_status: i32,
+) -> str {
+    let shown = shorten_cwd(cwd, home)
+    let base = dir_basename(cwd, home)
+    let ok = last_status == 0i32
+    match theme {
+        "robbyrussell" => render_robbyrussell(base, git_branch, git_dirty, ok)
+        "minimal" => render_minimal(shown, git_branch, git_dirty, ok)
+        "agnoster" => render_agnoster(shown, git_branch, git_dirty, last_status)
+        _ => render_blood(shown, git_branch, git_dirty, ok)
+    }
+}
+
+/// Expand dot-dot navigation shortcuts (`..`, `...`, `....`, etc.) into a
+/// `cd` target path, returning None when `cmd` is not a dot-shortcut.
+pub fn expand_dot_cd(cmd: str) -> Option<str> {
+    if cmd.len() < 2u64 {
+        return .None
+    }
+    for i in 0u64..cmd.len() {
+        if cmd.byte(i) != 46u8 {
+            return .None
+        }
+    }
+    let levels = cmd.len() - 1u64
+    let out = ".."
+    for _ in 1u64..levels {
+        out.push("/..")
+    }
+    .Some(out)
+}
+
+/// Built-in Blood plugin registry names.
+pub fn ombs_plugin_names() -> Vec<str> {
+    ["git", "common", "blood-bank"]
+}
+
+/// Canonical alias table derived from arxhr007/blood-bank (`official.json` and
+/// coreutils names): `(classic_name, blood_bank_binary)`.
+pub fn blood_bank_alias_table() -> Vec<(str, str)> {
+    [
+        ("ls", "bls"),
+        ("cat", "bbat"),
+        ("head", "bhead"),
+        ("grep", "bgrep"),
+        ("rg", "bgrep"),
+        ("find", "bfd"),
+        ("fd", "bfd"),
+        ("du", "bdu"),
+        ("sort", "bsort"),
+        ("awk", "bawk"),
+        ("sed", "bsed"),
+        ("diff", "bdiff"),
+        ("jq", "bjq"),
+        ("ps", "bpm"),
+        ("wc", "bwc"),
+        ("sha256sum", "bhash"),
+        ("sd", "blood-sd"),
+        ("fzf", "bfzf"),
+        ("bat", "bbat"),
+    ]
+}
+
+/// Check whether `bin` exists in any directory of `path_env` (or `extra_dir`).
+pub fn command_in_path(bin: str, path_env: str, extra_dir: str) -> bool needs { std.sys.Fs } {
+    if !extra_dir.is_empty() {
+        let p = std.path.join(extra_dir, bin)
+        if std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false } {
+            return true
+        }
+    }
+    for dir in path_env.split(":") {
+        if dir.is_empty() { continue }
+        let p = std.path.join(dir, bin)
+        if std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false } {
+            return true
+        }
+    }
+    false
+}
+
+/// Parse a POSIX shell alias line such as `alias ls='bls'` or `alias grep="bgrep"`.
+pub fn parse_alias_line(raw: str) -> Option<(str, str)> {
+    let s = raw.trim()
+    if !s.starts_with("alias ") {
+        return .None
+    }
+    let body = s[6u64..s.len()].trim()
+    let eq = body.find("=") catch { NotFound => return .None }
+    if eq == 0u64 {
+        return .None
+    }
+    let name = body[0u64..eq].trim()
+    let val = body[(eq + 1u64)..body.len()].trim()
+    if val.len() >= 2u64 {
+        let first = val.byte(0u64)
+        let last = val.byte(val.len() - 1u64)
+        if (first == 39u8 && last == 39u8) || (first == 34u8 && last == 34u8) {
+            val = val[1u64..(val.len() - 1u64)].clone()
+        }
+    }
+    if name.is_empty() || val.is_empty() {
+        return .None
+    }
+    .Some((name, val))
+}
+
+/// Resolve the arxhr007/blood-bank home directory (`$XDG_DATA_HOME/blood-bank`
+/// or `~/.local/share/blood-bank`).
+pub fn blood_bank_home() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if !xdg.is_empty() {
+        return std.path.join(xdg, "blood-bank")
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        return std.path.join(home, ".local/share/blood-bank")
+    }
+    ""
+}
+
+priv fn load_git_plugin(mut st: ShState) {
+    st.aliases.insert("g", "git")
+    st.aliases.insert("gs", "git status")
+    st.aliases.insert("gst", "git status")
+    st.aliases.insert("ga", "git add")
+    st.aliases.insert("gaa", "git add --all")
+    st.aliases.insert("gc", "git commit -v")
+    st.aliases.insert("gcm", "git commit -m")
+    st.aliases.insert("gco", "git checkout")
+    st.aliases.insert("gcb", "git checkout -b")
+    st.aliases.insert("gb", "git branch")
+    st.aliases.insert("gd", "git diff")
+    st.aliases.insert("gds", "git diff --staged")
+    st.aliases.insert("gl", "git log --oneline -n 20")
+    st.aliases.insert("glog", "git log --oneline --decorate --graph")
+    st.aliases.insert("gp", "git push")
+    st.aliases.insert("gpl", "git pull")
+    st.aliases.insert("grb", "git rebase")
+    st.aliases.insert("grh", "git reset")
+    st.aliases.insert("gsta", "git stash push")
+    st.aliases.insert("gstp", "git stash pop")
+}
+
+priv fn load_common_plugin(mut st: ShState) {
+    st.aliases.insert("ll", "ls -la")
+    st.aliases.insert("la", "ls -A")
+    st.aliases.insert("l", "ls -CF")
+    st.aliases.insert("c", "clear")
+    st.aliases.insert("h", "history")
+    st.aliases.insert("mkdirp", "mkdir -p")
+}
+
+priv fn load_blood_bank_aliases_file(aliases_file: str, mut st: ShState) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(aliases_file) catch { std.sys.IoError { .. } => return }) {
+        return
+    }
+    let text = std.sys.Fs.read_text(aliases_file) catch {
+        std.sys.IoError { .. } => return
+        std.Malformed { .. } => return
+    }
+    for raw in text.lines() {
+        if parse_alias_line(raw) is .Some((k, v)) {
+            st.aliases.insert(k, v)
+        }
+    }
+}
+
+priv fn load_blood_bank_plugin(mut st: ShState) needs { std.sys.Env, std.sys.Fs } {
+    let bb_home = blood_bank_home()
+    let bb_bin = if bb_home.is_empty() { "" } else { std.path.join(bb_home, "bin") }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    let table = blood_bank_alias_table()
+    for i in 0u64..table.len() {
+        let (classic, tool) = table[i]
+        if command_in_path(tool, path_env, bb_bin) {
+            st.aliases.insert(classic.clone(), tool.clone())
+        }
+    }
+    if !bb_home.is_empty() {
+        load_blood_bank_aliases_file(std.path.join(bb_home, "aliases"), mut st)
+    }
+}
+
+priv fn register_plugin(name: str, mut st: ShState) {
+    let already = for i in 0u64..st.plugins.len() {
+        if st.plugins[i] == name { break true }
+    } else { false }
+    if !already {
+        st.plugins.push(name.clone())
+    }
+}
+
+/// Load a built-in Blood plugin into `st.aliases`. Returns true if the plugin
+/// name was recognized.
+pub fn load_builtin_plugin(name: str, mut st: ShState) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let loaded = match name {
+        "git" => { load_git_plugin(mut st); true }
+        "common" => { load_common_plugin(mut st); true }
+        "blood-bank" => { load_blood_bank_plugin(mut st); true }
+        _ => false,
+    }
+    if loaded {
+        register_plugin(name, mut st)
+    }
+    loaded
+}
+
+/// Remove a plugin from `st.plugins` (and for blood-bank, clear its aliases).
+pub fn unload_builtin_plugin(name: str, mut st: ShState) -> bool {
+    if name == "blood-bank" {
+        let table = blood_bank_alias_table()
+        for i in 0u64..table.len() {
+            let (classic, tool) = table[i]
+            if st.aliases.lookup(classic) is .Some(v) && v == tool {
+                let _ = st.aliases.remove(classic)
+            }
+        }
+    }
+    let next: Vec<str> = []
+    let found = false
+    for i in 0u64..st.plugins.len() {
+        if st.plugins[i] == name {
+            found = true
+        } else {
+            next.push(st.plugins[i].clone())
+        }
+    }
+    st.plugins = next
+    found
+}
+
+/// Parse an oh-my-bloodshell `plugins=(git blood-bank common)` assignment line.
+pub fn parse_plugins_list(line: str) -> Option<Vec<str>> {
+    let s = line.trim()
+    if !s.starts_with("plugins=(") || !s.ends_with(")") {
+        return .None
+    }
+    let inner = s[9u64..(s.len() - 1u64)].trim()
+    let out: Vec<str> = []
+    for part in inner.split(" ") {
+        let p = part.trim()
+        if !p.is_empty() {
+            out.push(p)
+        }
+    }
+    .Some(out)
+}
+
+test "parse_git_head handles branch, ref, and detached commit" {
+    assert parse_git_head("ref: refs/heads/main\n") == "main"
+    assert parse_git_head("ref: refs/heads/feat/ombs-shell\n") == "feat/ombs-shell"
+    assert parse_git_head("ref: refs/tags/v1.0.0\n") == "v1.0.0"
+    assert parse_git_head("abcdef1234567890\n") == "abcdef1"
+}
+
+test "expand_dot_cd handles dot-dot shortcuts" {
+    assert expand_dot_cd("..") == .Some("..")
+    assert expand_dot_cd("...") == .Some("../..")
+    assert expand_dot_cd("....") == .Some("../../..")
+    assert expand_dot_cd(".") == .None
+    assert expand_dot_cd("foo") == .None
+    assert expand_dot_cd("..a") == .None
+}
+
+test "parse_alias_line handles single, double, and unquoted values" {
+    assert parse_alias_line("alias ls='bls'") == .Some(("ls", "bls"))
+    assert parse_alias_line("alias grep=\"bgrep\"") == .Some(("grep", "bgrep"))
+    assert parse_alias_line("alias wc=bwc") == .Some(("wc", "bwc"))
+    assert parse_alias_line("# comment") == .None
+    assert parse_alias_line("export FOO=bar") == .None
+}
+
+test "parse_plugins_list extracts plugin names" {
+    let got = parse_plugins_list("plugins=(git blood-bank common)")
+    assert got.is_some()
+    let .Some(list) = got else { return }
+    assert list.len() == 3u64
+    assert list[0u64] == "git"
+    assert list[1u64] == "blood-bank"
+    assert list[2u64] == "common"
+    assert parse_plugins_list("echo hi") == .None
+}
+
+test "render_prompt supports all themes with git and exit status" {
+    let p_blood = render_prompt("blood", "/home/u/proj", "/home/u", "main", true, 0i32)
+    assert p_blood.contains("λ")
+    assert p_blood.contains("~/proj")
+    assert p_blood.contains("main")
+    assert p_blood.contains("*")
+
+    let p_rr = render_prompt("robbyrussell", "/home/u/proj", "/home/u", "dev", true, 1i32)
+    assert p_rr.contains("➜")
+    assert p_rr.contains("proj")
+    assert p_rr.contains("git:")
+    assert p_rr.contains("dev")
+
+    let p_min = render_prompt("minimal", "/home/u/proj", "/home/u", "", false, 0i32)
+    assert p_min.contains("~/proj")
+    assert p_min.contains("$")
+
+    let p_ag = render_prompt("agnoster", "/home/u/proj", "/home/u", "main", false, 127i32)
+    assert p_ag.contains("127")
+    assert p_ag.contains("main")
+}

@@ -1,6 +1,22 @@
 # Changelog
 
 Notable changes to BloodShell.
+
+## Unreleased
+
+### Added
+
+- Oh-my-bloodshell (`ombs`) features for the built-in shell (`bs --shell`) in `ombs.blood`:
+  - Prompt themes (`blood`, `robbyrussell`, `minimal`, `agnoster`) with git branch, dirty indicator, and last exit status (`theme` / `BSH_THEME`).
+  - Smart navigation (`..`, `...`, `....`, `-`, `cd -`, `pushd`, `popd`, `dirs`/`d`, and auto-cd for directory paths).
+  - Built-in Blood plugins (`git`, `common`, `blood-bank`) with `plugins=(...)` loader in `~/.bshrc` and `ombs` / `plugin` / `blood-bank` builtins.
+  - `arxhr007/blood-bank` CLI alias integration (maps coreutils names to installed Blood Bank tools, adds `~/.local/share/blood-bank/bin` to `PATH`, and sources `~/.local/share/blood-bank/aliases`).
+  - History autosuggestions (ghost text, accept with `Right`/`Ctrl+F`), `Ctrl+R` reverse incremental history search, and enhanced tab completion (builtins, aliases, git subcommands, menu cycling).
+
+### Fixed
+
+- Added copy/paste and mouse drag text selection support to the default `wl_shm` backend (`Ctrl+Shift+C`, `Ctrl+Shift+V`, `Shift+Insert`) using `wl-copy`/`wl-paste` with `xclip` fallback.
+
 ## v0.2.4 (2027-01-02)
 
 ### Other

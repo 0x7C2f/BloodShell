@@ -136,6 +136,16 @@ typedef struct {
     int32_t scroll_have_discrete;
     int32_t alt_screen;
 
+    int32_t sel_dragging;
+    int32_t sel_active;
+    int32_t sel_r0;
+    int32_t sel_c0;
+    int32_t sel_r1;
+    int32_t sel_c1;
+    int32_t sel_dirty;
+    int32_t copy_pending;
+    int32_t paste_pending;
+
     int32_t key_repeat_rate;
     int32_t key_repeat_delay;
     int32_t repeat_active;
@@ -352,6 +362,16 @@ static int emit_key(xkb_keycode_t kc, xkb_keysym_t sym) {
         g.closed = 1;
         return 0;
     }
+    if ((g.mods_ctrl && g.mods_shift && (sym == XKB_KEY_C || sym == XKB_KEY_c))
+        || (g.mods_ctrl && sym == XKB_KEY_Insert)) {
+        g.copy_pending = 1;
+        return 0;
+    }
+    if ((g.mods_ctrl && g.mods_shift && (sym == XKB_KEY_V || sym == XKB_KEY_v))
+        || (g.mods_shift && sym == XKB_KEY_Insert)) {
+        g.paste_pending = 1;
+        return 0;
+    }
 
     if ((sym == XKB_KEY_Page_Up || sym == XKB_KEY_Page_Down) && (g.mods_shift || !g.alt_screen)) {
         int32_t rows = (g.cell_h > 0) ? (g.height - 2 * g.pad_y) / g.cell_h : 24;
@@ -508,6 +528,18 @@ static void ptr_motion(void *data, struct wl_pointer *ptr, uint32_t time, wl_fix
     (void)data; (void)ptr; (void)time;
     g.ptr_x = wl_fixed_to_int(sx);
     g.ptr_y = wl_fixed_to_int(sy);
+    if (g.sel_dragging && g.cell_w > 0 && g.cell_h > 0) {
+        int32_t col = (g.ptr_x - g.pad_x) / g.cell_w;
+        int32_t row = (g.ptr_y - g.pad_y) / g.cell_h;
+        if (col < 0) col = 0;
+        if (row < 0) row = 0;
+        if (col != g.sel_c1 || row != g.sel_r1) {
+            g.sel_c1 = col;
+            g.sel_r1 = row;
+            g.sel_active = (g.sel_r1 != g.sel_r0 || g.sel_c1 != g.sel_c0) ? 1 : 0;
+            g.sel_dirty = 1;
+        }
+    }
 }
 
 static void ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
@@ -516,14 +548,26 @@ static void ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial, uint
     if (button == 0x110u && state == WL_POINTER_BUTTON_STATE_PRESSED && g.cell_w > 0 && g.cell_h > 0) {
         int32_t col = (g.ptr_x - g.pad_x) / g.cell_w;
         int32_t row = (g.ptr_y - g.pad_y) / g.cell_h;
-        if (col >= 0 && row >= 0) {
-            int next = (g.click_tail + 1) % CLICK_QUEUE_CAP;
-            if (next != g.click_head) {
-                g.clicks[g.click_tail].col = col;
-                g.clicks[g.click_tail].row = row;
-                g.clicks[g.click_tail].ctrl = (int32_t)(g.mods_ctrl ? 1 : 0);
-                g.click_tail = next;
-            }
+        if (col < 0) col = 0;
+        if (row < 0) row = 0;
+        g.sel_dragging = 1;
+        g.sel_active = 0;
+        g.sel_r0 = row;
+        g.sel_c0 = col;
+        g.sel_r1 = row;
+        g.sel_c1 = col;
+        g.sel_dirty = 1;
+        int next = (g.click_tail + 1) % CLICK_QUEUE_CAP;
+        if (next != g.click_head) {
+            g.clicks[g.click_tail].col = col;
+            g.clicks[g.click_tail].row = row;
+            g.clicks[g.click_tail].ctrl = (int32_t)(g.mods_ctrl ? 1 : 0);
+            g.click_tail = next;
+        }
+    } else if (button == 0x110u && state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        if (g.sel_dragging) {
+            g.sel_dragging = 0;
+            g.sel_dirty = 1;
         }
     }
 }
@@ -1123,6 +1167,124 @@ int32_t bs_wl_poll_scroll(void) {
     int32_t d = g.scroll_pending;
     g.scroll_pending = 0;
     return d;
+}
+
+int32_t bs_wl_poll_clip_action(void) {
+    if (g.copy_pending) { g.copy_pending = 0; return 1; }
+    if (g.paste_pending) { g.paste_pending = 0; return 2; }
+    return 0;
+}
+
+int32_t bs_wl_get_selection(int32_t *r0, int32_t *c0, int32_t *r1, int32_t *c1) {
+    if (!g.sel_active) return 0;
+    int32_t sr0 = g.sel_r0, sc0 = g.sel_c0, sr1 = g.sel_r1, sc1 = g.sel_c1;
+    if (sr0 > sr1 || (sr0 == sr1 && sc0 > sc1)) {
+        int32_t tr = sr0, tc = sc0;
+        sr0 = sr1; sc0 = sc1;
+        sr1 = tr; sc1 = tc;
+    }
+    if (r0) *r0 = sr0;
+    if (c0) *c0 = sc0;
+    if (r1) *r1 = sr1;
+    if (c1) *c1 = sc1;
+    return 1;
+}
+
+void bs_wl_clear_selection(void) {
+    g.sel_active = 0;
+    g.sel_dragging = 0;
+    g.sel_dirty = 1;
+}
+
+int32_t bs_wl_take_sel_dirty(void) {
+    int32_t d = g.sel_dirty;
+    g.sel_dirty = 0;
+    return d;
+}
+
+int32_t bs_wl_clip_write(const uint8_t *text, int32_t len) {
+    if (!text || len <= 0) return -1;
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        char *argv_wl[] = { "wl-copy", NULL };
+        execvp("wl-copy", argv_wl);
+        char *argv_xc[] = { "xclip", "-selection", "clipboard", NULL };
+        execvp("xclip", argv_xc);
+        _exit(127);
+    }
+    close(pipefd[0]);
+    int32_t off = 0;
+    while (off < len) {
+        ssize_t w = write(pipefd[1], text + off, (size_t)(len - off));
+        if (w <= 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        off += (int32_t)w;
+    }
+    close(pipefd[1]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
+int32_t bs_wl_clip_read(uint8_t *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 0;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        char *argv_wl[] = { "wl-paste", "--no-newline", NULL };
+        execvp("wl-paste", argv_wl);
+        char *argv_xc[] = { "xclip", "-selection", "clipboard", "-o", NULL };
+        execvp("xclip", argv_xc);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    int32_t total = 0;
+    while (total < cap) {
+        ssize_t r = read(pipefd[0], out + total, (size_t)(cap - total));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        total += (int32_t)r;
+    }
+    close(pipefd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? total : 0;
 }
 
 int32_t bs_wl_poll_click(int32_t *out_col, int32_t *out_row, int32_t *out_ctrl) {

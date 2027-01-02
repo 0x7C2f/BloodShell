@@ -15,6 +15,9 @@ extern service BsSh {
     fn setenv(k: std.ffi.CStr, v: std.ffi.CStr) -> i32 = "bs_sh_setenv"
     fn unsetenv(k: std.ffi.CStr) -> i32 = "bs_sh_unsetenv"
     fn is_tty() -> i32 = "bs_sh_is_tty"
+    fn is_dir(path: std.ffi.CStr) -> i32 = "bs_sh_is_dir"
+    fn git_dirty() -> i32 = "bs_sh_git_dirty"
+    fn set_aliases(list: std.ffi.CStr) = "bs_sh_set_aliases"
 }
 
 pub struct ShState {
@@ -23,6 +26,9 @@ pub struct ShState {
     exit_code: u8
     aliases: Map<str, str>
     vars: Map<str, str>
+    theme: str
+    plugins: Vec<str>
+    dir_stack: Vec<str>
 }
 
 priv fn sh_new_state() -> ShState {
@@ -32,6 +38,9 @@ priv fn sh_new_state() -> ShState {
         exit_code: 0u8,
         aliases: Map.new(),
         vars: Map.new(),
+        theme: "blood",
+        plugins: [],
+        dir_stack: [],
     }
 }
 
@@ -220,19 +229,33 @@ priv fn sh_getcwd_str() -> str needs { BsSh } {
     }
 }
 
-priv fn sh_prompt() -> str needs { BsSh, std.sys.Env } {
+priv fn sh_is_dir(path: str) -> bool needs { BsSh } {
+    provide { std.mem.Arena } {
+        let cp = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"" }
+        BsSh.is_dir(cp) != 0i32
+    }
+}
+
+priv fn sh_sync_alias_completion(st: ShState) needs { BsSh } {
+    let keys = st.aliases.keys_view()
+    let joined = ""
+    for i in 0u64..keys.len() {
+        if i > 0u64 { joined.push("\n") }
+        joined.push(keys[i])
+    }
+    let _ = provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(joined) catch { std.Malformed { .. } => c"" }
+        BsSh.set_aliases(cs)
+    }
+}
+
+priv fn sh_prompt(st: ShState) -> str needs { BsSh, std.sys.Env, std.sys.Fs } {
     let cwd = sh_getcwd_str()
     let home = std.sys.Env.var("HOME") ?? ""
-    let shown = if !home.is_empty() && cwd == home {
-        "~"
-    } else if !home.is_empty() && cwd.starts_with("$home/") {
-        let tail = cwd[home.len()..cwd.len()].clone()
-        "~$tail"
-    } else {
-        cwd
-    }
-    let e = std.text.from_scalar(27u32)
-    "$e[1;38;2;220;38;38mλ$e[0m $e[38;2;161;161;170m$shown$e[0m "
+    let branch = find_git_branch(cwd)
+    let dirty = if !branch.is_empty() { BsSh.git_dirty() != 0i32 } else { false }
+    let theme = if st.vars.lookup("BSH_THEME") is .Some(tv) && !tv.is_empty() { tv } else { st.theme }
+    render_prompt(theme, cwd, home, branch, dirty, st.last_status)
 }
 
 // Escape user data before it is embedded in the delimiter-separated spec string
@@ -275,26 +298,197 @@ priv fn builtin_echo(args: [str]) -> i32 needs { std.sys.Stdio } {
     0i32
 }
 
+priv fn sh_cd_path(target: str) -> i32 needs { BsSh, std.sys.Env, std.sys.Stdio } {
+    let old_cwd = sh_getcwd_str()
+    let resolved = if target == "-" {
+        let prev = std.sys.Env.var("OLDPWD") ?? ""
+        if prev.is_empty() {
+            std.sys.Stdio.eprintln("bsh: cd: OLDPWD not set")
+            return 1i32
+        }
+        prev
+    } else {
+        target
+    }
+    let rc = provide { std.mem.Arena } {
+        let ct = std.ffi.CStr.from_str(resolved) catch { std.Malformed { .. } => c"/" }
+        BsSh.chdir(ct)
+    }
+    if rc != 0i32 {
+        std.sys.Stdio.eprintln("bsh: cd: $resolved: No such file or directory")
+        return 1i32
+    }
+    let new_cwd = sh_getcwd_str()
+    sh_setenv_pair("OLDPWD", old_cwd)
+    sh_setenv_pair("PWD", new_cwd)
+    if target == "-" {
+        std.sys.Stdio.write_out("$new_cwd\n") catch { std.sys.IoError { .. } => return 1i32 }
+    }
+    0i32
+}
+
 priv fn builtin_cd(args: [str]) -> i32 needs { BsSh, std.sys.Env, std.sys.Stdio } {
     let target = if args.len() > 1u64 {
         args[1u64].clone()
     } else {
         std.sys.Env.var("HOME") ?? "/"
     }
-    let rc = provide { std.mem.Arena } {
-        let ct = std.ffi.CStr.from_str(target) catch { std.Malformed { .. } => c"/" }
-        BsSh.chdir(ct)
+    sh_cd_path(target)
+}
+
+priv fn builtin_pushd(args: [str], mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Stdio } {
+    let cur = sh_getcwd_str()
+    let target = if args.len() > 1u64 { args[1u64].clone() } else { std.sys.Env.var("HOME") ?? "/" }
+    let rc = sh_cd_path(target)
+    if rc == 0i32 {
+        st.dir_stack.push(cur)
     }
-    if rc != 0i32 {
-        std.sys.Stdio.eprintln("bsh: cd: $target: No such file or directory")
+    rc
+}
+
+priv fn builtin_popd(mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Stdio } {
+    if st.dir_stack.len() == 0u64 {
+        std.sys.Stdio.eprintln("bsh: popd: directory stack empty")
         return 1i32
     }
-    let new_cwd = sh_getcwd_str()
-    let _ = provide { std.mem.Arena } {
-        let cp = std.ffi.CStr.from_str(new_cwd) catch { std.Malformed { .. } => c"/" }
-        BsSh.setenv(c"PWD", cp)
+    let idx = st.dir_stack.len() - 1u64
+    let target = st.dir_stack[idx].clone()
+    let next: Vec<str> = []
+    for i in 0u64..idx {
+        next.push(st.dir_stack[i].clone())
+    }
+    st.dir_stack = next
+    sh_cd_path(target)
+}
+
+priv fn builtin_dirs(st: ShState) -> i32 needs { BsSh, std.sys.Stdio } {
+    let cur = sh_getcwd_str()
+    std.sys.Stdio.write_out("0  $cur\n") catch { std.sys.IoError { .. } => return 1i32 }
+    let n = st.dir_stack.len()
+    for i in 0u64..n {
+        let entry = st.dir_stack[n - 1u64 - i]
+        let slot = i + 1u64
+        std.sys.Stdio.write_out("$slot  $entry\n") catch { std.sys.IoError { .. } => return 1i32 }
     }
     0i32
+}
+
+priv fn builtin_theme(args: [str], mut st: ShState) -> i32 needs { std.sys.Stdio } {
+    if args.len() < 2u64 || args[1u64] == "list" {
+        let names = ombs_theme_names()
+        for i in 0u64..names.len() {
+            let mark = if names[i] == st.theme { "*" } else { " " }
+            std.sys.Stdio.write_out("$mark ${names[i]}\n") catch { std.sys.IoError { .. } => return 1i32 }
+        }
+        return 0i32
+    }
+    st.theme = args[1u64].clone()
+    st.vars.insert("BSH_THEME", st.theme.clone())
+    0i32
+}
+
+priv fn plugin_load_named(pname: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if load_builtin_plugin(pname, mut st) {
+        sh_sync_alias_completion(st)
+        return 0i32
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        let pfile = std.path.join(home, ".bsh/plugins/$pname.bsh")
+        if std.sys.Fs.exists(pfile) catch { std.sys.IoError { .. } => false } {
+            sh_source_file(pfile, mut st)
+            st.plugins.push(pname.clone())
+            sh_sync_alias_completion(st)
+            return 0i32
+        }
+    }
+    std.sys.Stdio.eprintln("bsh: plugin: unknown plugin '$pname'")
+    1i32
+}
+
+priv fn builtin_plugin(args: [str], mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 || args[1u64] == "list" {
+        let all = ombs_plugin_names()
+        for i in 0u64..all.len() {
+            let active = for j in 0u64..st.plugins.len() {
+                if st.plugins[j] == all[i] { break true }
+            } else { false }
+            let mark = if active { "*" } else { " " }
+            std.sys.Stdio.write_out("$mark ${all[i]}\n") catch { std.sys.IoError { .. } => return 1i32 }
+        }
+        return 0i32
+    }
+    let sub = args[1u64]
+    if sub == "load" && args.len() > 2u64 {
+        return plugin_load_named(args[2u64], mut st)
+    }
+    if sub == "unload" && args.len() > 2u64 {
+        let _ = unload_builtin_plugin(args[2u64], mut st)
+        sh_sync_alias_completion(st)
+        return 0i32
+    }
+    std.sys.Stdio.eprintln("usage: plugin [list|load <name>|unload <name>]")
+    1i32
+}
+
+priv fn builtin_blood_bank(args: [str], mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let sub = if args.len() > 1u64 { args[1u64] } else { "status" }
+    if sub == "on" {
+        let _ = load_builtin_plugin("blood-bank", mut st)
+        sh_sync_alias_completion(st)
+        std.sys.Stdio.write_out("blood-bank aliases enabled\n") catch { std.sys.IoError { .. } => return 1i32 }
+        return 0i32
+    }
+    if sub == "off" {
+        let _ = unload_builtin_plugin("blood-bank", mut st)
+        sh_sync_alias_completion(st)
+        std.sys.Stdio.write_out("blood-bank aliases disabled\n") catch { std.sys.IoError { .. } => return 1i32 }
+        return 0i32
+    }
+    let bb_home = blood_bank_home()
+    let bb_bin = if bb_home.is_empty() { "" } else { std.path.join(bb_home, "bin") }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    let table = blood_bank_alias_table()
+    let found_count: u64 = 0u64
+    for i in 0u64..table.len() {
+        let (classic, tool) = table[i]
+        let ok = command_in_path(tool, path_env, bb_bin)
+        if ok { found_count += 1u64 }
+        let status = if ok { "installed" } else { "missing" }
+        std.sys.Stdio.write_out("  $classic -> $tool ($status)\n") catch { std.sys.IoError { .. } => return 1i32 }
+    }
+    if found_count == 0u64 {
+        std.sys.Stdio.write_out("Install arxhr007/blood-bank: curl -fsSL https://arxhr007.github.io/blood-bank/install.sh | sh -s -- --aliases\n") catch { std.sys.IoError { .. } => return 1i32 }
+    }
+    0i32
+}
+
+priv fn builtin_ombs(args: [str], mut st: ShState) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        let msg = "ombs commands: theme [list|<name>] | plugin [list|load|unload] | blood-bank [status|on|off] | reload\n"
+        std.sys.Stdio.write_out(msg) catch { std.sys.IoError { .. } => return 1i32 }
+        return 0i32
+    }
+    let sub = args[1u64]
+    if sub == "theme" {
+        return builtin_theme(args[1u64..args.len()], mut st)
+    }
+    if sub == "plugin" {
+        return builtin_plugin(args[1u64..args.len()], mut st)
+    }
+    if sub == "blood-bank" {
+        return builtin_blood_bank(args[1u64..args.len()], mut st)
+    }
+    if sub == "reload" {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if !home.is_empty() {
+            sh_source_file(std.path.join(home, ".bshrc"), mut st)
+            sh_sync_alias_completion(st)
+        }
+        return 0i32
+    }
+    std.sys.Stdio.eprintln("bsh: ombs: unknown subcommand '$sub'")
+    1i32
 }
 
 priv fn sh_setenv_pair(k: str, v: str) needs { BsSh } {
@@ -384,6 +578,31 @@ priv fn try_inline_assign(cmd: str, mut st: ShState) -> bool {
     false
 }
 
+priv fn sh_try_nav_shortcut(args: [str]) -> Option<i32> needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 1u64 { return .None }
+    let cmd = args[0u64]
+    if expand_dot_cd(cmd) is .Some(target) {
+        return .Some(sh_cd_path(target))
+    }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    if !command_in_path(cmd, path_env, "") && sh_is_dir(cmd) {
+        return .Some(sh_cd_path(cmd))
+    }
+    .None
+}
+
+priv fn sh_init_blood_bank_path() needs { BsSh, std.sys.Env } {
+    let bb_home = blood_bank_home()
+    if bb_home.is_empty() { return }
+    let bb_bin = std.path.join(bb_home, "bin")
+    if !sh_is_dir(bb_bin) { return }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    if !path_env.contains(bb_bin) {
+        let next_path = if path_env.is_empty() { bb_bin } else { "$path_env:$bb_bin" }
+        sh_setenv_pair("PATH", next_path)
+    }
+}
+
 priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs { BsSh, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if args.len() == 0u64 {
         return 0i32
@@ -416,13 +635,26 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
         }
         "echo" => return builtin_echo(args)
         "cd" => return builtin_cd(args)
+        "pushd" => return builtin_pushd(args, mut st)
+        "popd" => return builtin_popd(mut st)
+        "dirs" | "d" => return builtin_dirs(st)
+        "theme" => return builtin_theme(args, mut st)
+        "plugin" => return builtin_plugin(args, mut st)
+        "blood-bank" => return builtin_blood_bank(args, mut st)
+        "ombs" => return builtin_ombs(args, mut st)
+        "-" => return sh_cd_path("-")
         "export" => return builtin_export(args, mut st)
         "unset" => return builtin_unset(args, mut st)
-        "alias" => return builtin_alias(args, mut st)
+        "alias" => {
+            let rc = builtin_alias(args, mut st)
+            sh_sync_alias_completion(st)
+            return rc
+        }
         "unalias" => {
             for i in 1u64..args.len() {
                 let _ = st.aliases.remove(args[i])
             }
+            sh_sync_alias_completion(st)
             return 0i32
         }
         "source" | "." => {
@@ -444,11 +676,15 @@ priv fn sh_exec_simple(args: [str], mut st: ShState, raw_cmd: str) -> i32 needs 
         "bg" => return BsSh.bg(parse_job_id(args))
         "exit" => return builtin_exit(args, mut st)
         "help" => {
-            let msg = "BloodShell built-in shell (bs --shell)\nBuiltins: cd pwd echo export unset alias unalias source history jobs fg bg clear true false exit help\nControl:  if/then/elif/else/fi  for/in/do/done  while/do/done  |  >  >>  <  &&  ||  ;  &\n"
+            let msg = "BloodShell built-in shell (bs --shell)\nBuiltins: cd pushd popd dirs d pwd echo export unset alias unalias source theme plugin blood-bank ombs history jobs fg bg clear true false exit help\nNav:      ..  ...  ....  -  (and type any directory path to auto-cd)\nKeys:     Tab (complete/cycle)  Ctrl+R (reverse history search)  Right/Ctrl+F (accept autosuggestion)\nControl:  if/then/elif/else/fi  for/in/do/done  while/do/done  |  >  >>  <  &&  ||  ;  &\n"
             std.sys.Stdio.write_out(msg) catch { std.sys.IoError { .. } => return 1i32 }
             return 0i32
         }
         _ => {}
+    }
+
+    if sh_try_nav_shortcut(args) is .Some(nav_rc) {
+        return nav_rc
     }
 
     let spec = ""
@@ -639,6 +875,14 @@ pub fn sh_eval_line(line: str, mut st: ShState) -> i32 needs { BsSh, std.sys.Env
     if trimmed.is_empty() || trimmed.starts_with("#") {
         return st.last_status
     }
+    if parse_plugins_list(trimmed) is .Some(plist) {
+        for i in 0u64..plist.len() {
+            let _ = load_builtin_plugin(plist[i], mut st)
+        }
+        sh_sync_alias_completion(st)
+        st.last_status = 0i32
+        return 0i32
+    }
     if trimmed.starts_with("if ") {
         let rc = sh_eval_if(trimmed, mut st)
         st.last_status = rc
@@ -692,15 +936,22 @@ pub fn run_builtin_shell(exec_cmd: str) -> u8 needs { BsSh, std.sys.Env, std.sys
     }
 
     BsSh.init()
+    sh_init_blood_bank_path()
     let home = std.sys.Env.var("HOME") ?? ""
     if !home.is_empty() {
         sh_source_file(std.path.join(home, ".bshrc"), mut st)
     }
+    if st.plugins.len() == 0u64 {
+        let _ = load_builtin_plugin("git", mut st)
+        let _ = load_builtin_plugin("common", mut st)
+        let _ = load_builtin_plugin("blood-bank", mut st)
+    }
+    sh_sync_alias_completion(st)
 
     let line_buf = Vec.filled(4096u64, 0u8)
     while !st.should_exit {
         BsSh.reap()
-        let prompt = if BsSh.is_tty() != 0i32 { sh_prompt() } else { "" }
+        let prompt = if BsSh.is_tty() != 0i32 { sh_prompt(st) } else { "" }
         let n = provide { std.mem.Arena } {
             let cp = std.ffi.CStr.from_str(prompt) catch { std.Malformed { .. } => c"> " }
             BsSh.readline(cp, mut line_buf.items.slice_mut(0u64, line_buf.len()), 4096i32)

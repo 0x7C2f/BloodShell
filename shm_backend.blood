@@ -24,6 +24,12 @@ extern service BsWl {
     fn poll_key(mut out: [u8], cap: i32) -> i32 = "bs_wl_poll_key"
     fn poll_click(mut out_col: i32, mut out_row: i32, mut out_ctrl: i32) -> i32 = "bs_wl_poll_click"
     fn poll_scroll() -> i32 = "bs_wl_poll_scroll"
+    fn poll_clip_action() -> i32 = "bs_wl_poll_clip_action"
+    fn get_selection(mut r0: i32, mut c0: i32, mut r1: i32, mut c1: i32) -> i32 = "bs_wl_get_selection"
+    fn clear_selection() = "bs_wl_clear_selection"
+    fn take_sel_dirty() -> i32 = "bs_wl_take_sel_dirty"
+    fn clip_write(text: [u8], len: i32) -> i32 = "bs_wl_clip_write"
+    fn clip_read(mut out: [u8], cap: i32) -> i32 = "bs_wl_clip_read"
     fn set_alt_screen(on: i32) = "bs_wl_set_alt_screen"
     fn open_url(url: std.ffi.CStr) = "bs_wl_open_url"
     fn set_title(title: std.ffi.CStr) = "bs_wl_set_title"
@@ -172,9 +178,77 @@ priv fn shm_draw_cursor(term: vt.Terminal, theme: ui.terminal.Theme, cur_rgb: u3
     }
 }
 
+priv fn shm_in_selection(r: u64, c: u64, has_sel: bool, r0: u64, c0: u64, r1: u64, c1: u64) -> bool {
+    if !has_sel || r < r0 || r > r1 { return false }
+    if r0 == r1 { return c >= c0 && c <= c1 }
+    if r == r0 { return c >= c0 }
+    if r == r1 { return c <= c1 }
+    true
+}
+
+priv fn shm_extract_selection(term: vt.Terminal, r0: u64, c0: u64, r1: u64, c1: u64) -> str {
+    let out = ""
+    let max_r = if r1 < term.rows() { r1 } else { term.rows() - 1u64 }
+    for r in r0..(max_r + 1u64) {
+        let line = term.row_text(r)
+        let sc = if r == r0 { c0 } else { 0u64 }
+        let ec = if r == r1 { c1 + 1u64 } else { term.cols() }
+        let sb = col_to_byte(line, sc) ?? line.len()
+        let eb = col_to_byte(line, ec) ?? line.len()
+        if eb > sb {
+            let chunk = line[sb..eb].clone()
+            out.push(chunk.trim_end())
+        }
+        if r < max_r {
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn shm_handle_clip(term: vt.Terminal, mut p: pty.Pty) -> bool
+    needs { BsWl, pty.PtySys, std.os.Libc }
+{
+    let act = BsWl.poll_clip_action()
+    if act == 1i32 {
+        let r0: i32 = 0i32
+        let c0: i32 = 0i32
+        let r1: i32 = 0i32
+        let c1: i32 = 0i32
+        if BsWl.get_selection(mut r0, mut c0, mut r1, mut c1) != 0i32 {
+            let text = shm_extract_selection(term, r0.to_u64(), c0.to_u64(), r1.to_u64(), c1.to_u64())
+            if !text.is_empty() {
+                let bytes = std.bytes.of_str(text)
+                let rc = BsWl.clip_write(bytes.view_of(), bytes.len().to_i32())
+                if rc == 0i32 {
+                    BsWl.clear_selection()
+                }
+            }
+        }
+        return true
+    }
+    if act == 2i32 {
+        let buf = Vec.filled(65536u64, 0u8)
+        let n = BsWl.clip_read(mut buf.items.slice_mut(0u64, buf.len()), 65536i32)
+        if n > 0i32 {
+            p.write_all(buf.view_of()[0u64..n.to_u64()]) catch {
+                std.sys.IoError { .. } => return false
+            }
+        }
+        return true
+    }
+    true
+}
+
 priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { BsWl } {
     let def_bg = pack_rgb(theme.bg)
     let def_fg = pack_rgb(theme.fg)
+    let sel_bg = pack_rgb(theme.selection_bg)
+    let sr0: i32 = 0i32
+    let sc0: i32 = 0i32
+    let sr1: i32 = 0i32
+    let sc1: i32 = 0i32
+    let has_sel = BsWl.get_selection(mut sr0, mut sc0, mut sr1, mut sc1) != 0i32
     if BsWl.begin_frame(def_bg) == 0i32 {
         return
     }
@@ -183,8 +257,11 @@ priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { Bs
             let st = term.style_at(r, c)
             let (fg, _) = resolve_color(st.fg(), def_fg, theme.ansi)
             let (bg, has_bg) = resolve_color(st.bg(), def_bg, theme.ansi)
+            let selected = shm_in_selection(r, c, has_sel, sr0.to_u64(), sc0.to_u64(), sr1.to_u64(), sc1.to_u64())
+            let draw_bg = if selected { sel_bg } else { bg }
+            let draw_has_bg = has_bg || selected
             let cp = term.cell(r, c).codepoint()
-            BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, bg, shm_cell_flags(term, r, c, has_bg))
+            BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, draw_bg, shm_cell_flags(term, r, c, draw_has_bg))
         }
     }
     shm_draw_cursor(term, theme, pack_rgb(theme.cursor))
@@ -504,6 +581,21 @@ priv fn shm_maybe_render(term: vt.Terminal, cur_theme: ui.terminal.Theme, now_ns
     }
 }
 
+priv fn shm_poll_inputs(mut p: pty.Pty, mut key_buf: Vec<u8>, mut term: vt.Terminal, mut dirty: bool) -> bool
+    needs { BsWl, pty.PtySys, std.os.Libc }
+{
+    if !shm_poll_keys(mut p, mut key_buf) { return false }
+    if !shm_handle_clip(term, mut p) { return false }
+    if BsWl.take_sel_dirty() != 0i32 { dirty = true }
+    let scroll_lines = BsWl.poll_scroll()
+    if scroll_lines != 0i32 {
+        term.scroll(vt.ScrollTarget.Delta(scroll_lines.to_i64()))
+        dirty = true
+    }
+    shm_handle_clicks(term)
+    true
+}
+
 pub fn run_shm_shell(
     move cfg: BsConfig,
     program: str,
@@ -571,14 +663,7 @@ pub fn run_shm_shell(
         let ev_flags = BsWl.wait_event(pty_fd, if dirty { 4i32 } else { 50i32 })
         if (ev_flags & 4i32) != 0i32 { break }
         if (ev_flags & 8i32) != 0i32 && shm_sync_grid_size(mut term, mut p) { dirty = true }
-        if !shm_poll_keys(mut p, mut key_buf) { break }
-
-        let scroll_lines = BsWl.poll_scroll()
-        if scroll_lines != 0i32 {
-            term.scroll(vt.ScrollTarget.Delta(scroll_lines.to_i64()))
-            dirty = true
-        }
-        shm_handle_clicks(term)
+        if !shm_poll_inputs(mut p, mut key_buf, mut term, mut dirty) { break }
 
         running = shm_handle_frame_events(ev_flags, pty_fd, mut p, mut term, mut pty_buf, mut events, cur_theme, mut last_render_ns, mut dirty)
         if p.try_wait().is_some() { running = false }
