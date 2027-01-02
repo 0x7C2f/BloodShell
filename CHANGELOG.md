@@ -1,12 +1,19 @@
 # Changelog
 
 Notable changes to BloodShell.
+
+## Unreleased
+
+### Added
+
+- Automatic Blood compiler (`0.0.30`) installation into `~/.local/opt/blood` / `~/.local/bin/blood` in `install.sh` when `blood` is not already on `PATH`.
+- Optional automatic `arxhr007/blood-bank` installation in `install.sh` with SHA-256 verification (`--no-blood-bank` to skip).
+
 ## v0.3.0 (2027-01-02)
 
 ### Bug Fixes
 
 - Replace curl|sh hint with repo URL in blood-bank status ([`a7c8315`](https://github.com/0x7C2f/bloodshell/commit/a7c8315cef2dbab412bf253247c5bd2e96030be8))
-
 
 ### Features
 
