@@ -1,6 +1,14 @@
 # Changelog
 
 Notable changes to BloodShell.
+## v0.2.4 (2027-01-02)
+
+### Other
+
+- Revert "chore: update repository URLs to lowercase bloodshell" ([`5c263fe`](https://github.com/0x7C2f/bloodshell/commit/5c263feaa188a9becd8638aaf16caa23f3f19d28))
+
+- Update repository URLs to lowercase bloodshell ([`41b9f12`](https://github.com/0x7C2f/bloodshell/commit/41b9f124116d4ed93124c84673071c9f7a233b6c))
+
 ## v0.2.3 (2027-01-02)
 
 ### Bug Fixes
