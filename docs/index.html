@@ -341,7 +341,8 @@
       <div class="cta">
         <a class="btn btn-primary" href="#install">Install bs</a>
         <a class="btn btn-secondary" href="wiki.html">Documentation Wiki</a>
-        <a class="btn btn-secondary" href="https://aur.archlinux.org/packages/bloodshell-git" target="_blank" rel="noopener">AUR Package</a>
+        <a class="btn btn-secondary" href="https://aur.archlinux.org/packages/bloodshell-bin" target="_blank" rel="noopener">AUR (bin)</a>
+        <a class="btn btn-secondary" href="https://aur.archlinux.org/packages/bloodshell-git" target="_blank" rel="noopener">AUR (git)</a>
         <a class="btn btn-secondary" href="https://github.com/0x7C2f/BloodShell" target="_blank" rel="noopener">View Source</a>
       </div>
       <div class="banner-wrap">
@@ -378,11 +379,22 @@
 
       <div class="code-card">
         <div class="code-head">
-          <span>Arch Linux / CachyOS (AUR)</span>
+          <span>Arch Linux / CachyOS — prebuilt binary (AUR: bloodshell-bin)</span>
+          <button class="copy-btn" data-copy="yay -S bloodshell-bin">Copy</button>
+        </div>
+        <pre><span class="hl-g">yay</span> -S bloodshell-bin</pre>
+      </div>
+
+      <div class="code-card">
+        <div class="code-head">
+          <span>Arch Linux / CachyOS — build from git (AUR: bloodshell-git)</span>
           <button class="copy-btn" data-copy="yay -S bloodshell-git">Copy</button>
         </div>
         <pre><span class="hl-g">yay</span> -S bloodshell-git</pre>
       </div>
+      <p class="section-desc" style="margin-top: -12px; margin-bottom: 18px; font-size: 0.85rem;">
+        Building from source requires the <code>blood</code> compiler (<code>0.0.30</code>+); there is a community-maintained AUR package <a href="https://aur.archlinux.org/packages/blood-lang" target="_blank" rel="noopener"><code>blood-lang</code></a> (not official).
+      </p>
 
       <div class="code-card">
         <div class="code-head">
@@ -447,7 +459,9 @@ height=600</pre>
         &nbsp;·&nbsp;
         <a href="https://github.com/0x7C2f/bloodshell" target="_blank" rel="noopener">GitHub</a>
         &nbsp;·&nbsp;
-        <a href="https://aur.archlinux.org/packages/bloodshell-git" target="_blank" rel="noopener">AUR</a>
+        <a href="https://aur.archlinux.org/packages/bloodshell-bin" target="_blank" rel="noopener">AUR (bin)</a>
+        &nbsp;·&nbsp;
+        <a href="https://aur.archlinux.org/packages/bloodshell-git" target="_blank" rel="noopener">AUR (git)</a>
       </span>
     </footer>
   </main>

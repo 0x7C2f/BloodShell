@@ -24,7 +24,8 @@ Requires Linux (`x86_64` / `aarch64`), Blood `0.0.30`+, Clang, `wgpu-native` v29
 
 ```sh
 # Arch Linux / CachyOS (AUR)
-yay -S bloodshell-git
+yay -S bloodshell-bin   # prebuilt binary
+yay -S bloodshell-git   # build from git (requires blood 0.0.30+, e.g. community AUR: blood-lang)
 
 # One-step install script (downloads wgpu-native v29, builds ~/.local/bin/bs)
 git clone https://github.com/0x7C2f/BloodShell.git

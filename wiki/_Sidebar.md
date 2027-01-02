@@ -11,4 +11,5 @@
 - [GitHub Pages](https://0x7c2f.github.io/BloodShell/)
 - [Changelog](https://0x7c2f.github.io/BloodShell/changelog.html)
 - [Repository](https://github.com/0x7C2f/BloodShell)
-- [AUR Package](https://aur.archlinux.org/packages/bloodshell-git)
+- [AUR (bloodshell-bin)](https://aur.archlinux.org/packages/bloodshell-bin)
+- [AUR (bloodshell-git)](https://aur.archlinux.org/packages/bloodshell-git)

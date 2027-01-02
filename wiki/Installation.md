@@ -10,13 +10,23 @@
 
 ## Arch Linux / CachyOS (AUR)
 
+**Prebuilt binary:**
+
+```sh
+yay -S bloodshell-bin
+```
+
+Package page: https://aur.archlinux.org/packages/bloodshell-bin
+
+**Build from git:**
+
 ```sh
 yay -S bloodshell-git
 ```
 
 Package page: https://aur.archlinux.org/packages/bloodshell-git
 
-> Requires the `blood` compiler on `PATH` during `build()` (`blood` is not currently packaged on the AUR).
+> Building `bloodshell-git` requires the `blood` compiler (`0.0.30`+) on `PATH`. Blood does **not** have an official Arch or AUR package, though there is a community-maintained AUR package: [`blood-lang`](https://aur.archlinux.org/packages/blood-lang) (`0.0.30`). Note that `blood-bin` on the AUR is an unrelated project.
 
 ## Install Script
 
