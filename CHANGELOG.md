@@ -1,21 +1,16 @@
 # Changelog
 
 Notable changes to BloodShell.
+## v0.3.0 (2027-01-02)
 
-## Unreleased
+### Bug Fixes
 
-### Added
+- Replace curl|sh hint with repo URL in blood-bank status ([`a7c8315`](https://github.com/0x7C2f/bloodshell/commit/a7c8315cef2dbab412bf253247c5bd2e96030be8))
 
-- Oh-my-bloodshell (`ombs`) features for the built-in shell (`bs --shell`) in `ombs.blood`:
-  - Prompt themes (`blood`, `robbyrussell`, `minimal`, `agnoster`) with git branch, dirty indicator, and last exit status (`theme` / `BSH_THEME`).
-  - Smart navigation (`..`, `...`, `....`, `-`, `cd -`, `pushd`, `popd`, `dirs`/`d`, and auto-cd for directory paths).
-  - Built-in Blood plugins (`git`, `common`, `blood-bank`) with `plugins=(...)` loader in `~/.bshrc` and `ombs` / `plugin` / `blood-bank` builtins.
-  - `arxhr007/blood-bank` CLI alias integration (maps coreutils names to installed Blood Bank tools, adds `~/.local/share/blood-bank/bin` to `PATH`, and sources `~/.local/share/blood-bank/aliases`).
-  - History autosuggestions (ghost text, accept with `Right`/`Ctrl+F`), `Ctrl+R` reverse incremental history search, and enhanced tab completion (builtins, aliases, git subcommands, menu cycling).
 
-### Fixed
+### Features
 
-- Added copy/paste and mouse drag text selection support to the default `wl_shm` backend (`Ctrl+Shift+C`, `Ctrl+Shift+V`, `Shift+Insert`) using `wl-copy`/`wl-paste` with `xclip` fallback.
+- Add oh-my-bloodshell (ombs) features and wl_shm copy/paste ([`d4bb3ea`](https://github.com/0x7C2f/bloodshell/commit/d4bb3eafc0bef26892102a474089b4f02123d113))
 
 ## v0.2.4 (2027-01-02)
 
