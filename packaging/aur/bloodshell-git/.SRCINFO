@@ -1,6 +1,6 @@
 pkgbase = bloodshell-git
 	pkgdesc = Minimal native GPU terminal emulator written in Blood
-	pkgver = 0.2.4.r52.g52177f6
+	pkgver = 0.3.0.r59.g0bab293
 	pkgrel = 1
 	url = https://github.com/0x7C2f/BloodShell
 	arch = x86_64
