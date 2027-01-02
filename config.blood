@@ -158,85 +158,67 @@ priv fn apply_font_size(mut cfg: BsConfig, spec: str) {
     }
 }
 
+priv fn apply_arg(args: [str], i: u64, home_dir: str, mut cfg: BsConfig) -> u64 {
+    let a = args[i]
+    let has_next = i + 1u64 < args.len()
+    match a {
+        "-h" | "--help" => { cfg.show_help = true; return i + 1u64 }
+        "-V" | "--version" => { cfg.show_version = true; return i + 1u64 }
+        "--shell" => { cfg.shell_mode = true; return i + 1u64 }
+        "--no-splash" => { cfg.splash = false; return i + 1u64 }
+        "--gpu" => { cfg.gpu = true; return i + 1u64 }
+        "--no-gpu" | "--cpu" => { cfg.gpu = false; return i + 1u64 }
+        "--no-font-cache" => { cfg.font_cache = false; return i + 1u64 }
+        "--no-metrics-cache" => { cfg.metrics_cache = false; return i + 1u64 }
+        "--no-gpu-cache" => { cfg.gpu_cache = false; return i + 1u64 }
+        "--no-early-pty" => { cfg.early_pty = false; return i + 1u64 }
+        "update" => return parse_update_flags(args, mut cfg, i)
+        _ => {}
+    }
+    if !has_next {
+        return i + 1u64
+    }
+    let next = args[i + 1u64]
+    match a {
+        "-e" | "--command" => {
+            cfg.exec_prog = next.clone()
+            cfg.exec_args.clear()
+            for j in (i + 2u64)..args.len() {
+                cfg.exec_args.push(args[j].clone())
+            }
+            return args.len()
+        }
+        "-c" => {
+            cfg.exec_prog = cfg.shell.clone()
+            cfg.exec_args = ["-c", next.clone()]
+        }
+        "--title" => { cfg.title = next.clone() }
+        "--cwd" => { cfg.cwd = expand_tilde(next, home_dir) }
+        "--config" => { cfg.config_path = expand_tilde(next, home_dir) }
+        "--font" => { cfg.font = next.clone() }
+        "--font-size" => apply_font_size(mut cfg, next)
+        "--theme" => {
+            if next == "blood" || next == "dark" || next == "light" {
+                cfg.theme = next.clone()
+            }
+        }
+        "--size" => {
+            if parse_size(next) is .Some((w, h)) {
+                cfg.width = w
+                cfg.height = h
+            }
+        }
+        _ => return i + 1u64
+    }
+    i + 2u64
+}
+
 pub fn parse_args(args: [str], move base: BsConfig) -> BsConfig {
     let home_dir = base.cwd.clone()
     let cfg = base
     let i: u64 = 0u64
     while i < args.len() {
-        let a = args[i]
-        if a == "-h" || a == "--help" {
-            cfg.show_help = true
-            i += 1u64
-        } else if a == "-V" || a == "--version" {
-            cfg.show_version = true
-            i += 1u64
-        } else if (a == "-e" || a == "--command") && i + 1u64 < args.len() {
-            cfg.exec_prog = args[i + 1u64].clone()
-            cfg.exec_args.clear()
-            for j in (i + 2u64)..args.len() {
-                cfg.exec_args.push(args[j].clone())
-            }
-            break
-        } else if a == "-c" && i + 1u64 < args.len() {
-            cfg.exec_prog = cfg.shell.clone()
-            cfg.exec_args = ["-c", args[i + 1u64].clone()]
-            i += 2u64
-        } else if a == "--title" && i + 1u64 < args.len() {
-            cfg.title = args[i + 1u64].clone()
-            i += 2u64
-        } else if a == "--cwd" && i + 1u64 < args.len() {
-            cfg.cwd = expand_tilde(args[i + 1u64], home_dir)
-            i += 2u64
-        } else if a == "--config" && i + 1u64 < args.len() {
-            cfg.config_path = expand_tilde(args[i + 1u64], home_dir)
-            i += 2u64
-        } else if a == "--font" && i + 1u64 < args.len() {
-            cfg.font = args[i + 1u64].clone()
-            i += 2u64
-        } else if a == "--font-size" && i + 1u64 < args.len() {
-            apply_font_size(mut cfg, args[i + 1u64])
-            i += 2u64
-        } else if a == "--shell" {
-            cfg.shell_mode = true
-            i += 1u64
-        } else if a == "--no-splash" {
-            cfg.splash = false
-            i += 1u64
-        } else if a == "--gpu" {
-            cfg.gpu = true
-            i += 1u64
-        } else if a == "--no-gpu" || a == "--cpu" {
-            cfg.gpu = false
-            i += 1u64
-        } else if a == "--no-font-cache" {
-            cfg.font_cache = false
-            i += 1u64
-        } else if a == "--no-metrics-cache" {
-            cfg.metrics_cache = false
-            i += 1u64
-        } else if a == "--no-gpu-cache" {
-            cfg.gpu_cache = false
-            i += 1u64
-        } else if a == "--no-early-pty" {
-            cfg.early_pty = false
-            i += 1u64
-        } else if a == "--theme" && i + 1u64 < args.len() {
-            let t = args[i + 1u64]
-            if t == "blood" || t == "dark" || t == "light" {
-                cfg.theme = t.clone()
-            }
-            i += 2u64
-        } else if a == "--size" && i + 1u64 < args.len() {
-            if parse_size(args[i + 1u64]) is .Some((w, h)) {
-                cfg.width = w
-                cfg.height = h
-            }
-            i += 2u64
-        } else if a == "update" {
-            i = parse_update_flags(args, mut cfg, i)
-        } else {
-            i += 1u64
-        }
+        i = apply_arg(args, i, home_dir, mut cfg)
     }
     cfg
 }
@@ -277,6 +259,59 @@ pub fn help_text() -> str {
     """
 }
 
+priv fn parse_bounded_f32(val: str, lo: f64, hi: f64) -> Option<f32> {
+    let n = std.num.parse_f64(val) catch { Malformed { .. } => return .None }
+    if n >= lo && n <= hi {
+        return .Some(n.to_f32())
+    }
+    .None
+}
+
+priv fn apply_config_bool(key: str, b: bool, mut cfg: BsConfig) {
+    match key {
+        "cursor_blink" => { cfg.cursor_blink = b }
+        "splash" => { cfg.splash = b }
+        "gpu" => { cfg.gpu = b }
+        "font_cache" => { cfg.font_cache = b }
+        "metrics_cache" => { cfg.metrics_cache = b }
+        "gpu_cache" => { cfg.gpu_cache = b }
+        "early_pty" => { cfg.early_pty = b }
+        _ => {}
+    }
+}
+
+priv fn apply_config_entry(key: str, move val: str, home_dir: str, mut cfg: BsConfig) {
+    match key {
+        "shell" => { cfg.shell = val }
+        "font" => { cfg.font = val }
+        "font_size" => { if parse_bounded_f32(val, 6.0, 48.0) is .Some(v) { cfg.font_size = v } }
+        "pad_x" => { if parse_bounded_f32(val, 0.0, 64.0) is .Some(v) { cfg.pad_x = v } }
+        "pad_y" => { if parse_bounded_f32(val, 0.0, 64.0) is .Some(v) { cfg.pad_y = v } }
+        "width" => { if parse_bounded_f32(val, 200.0, 100000.0) is .Some(v) { cfg.width = v } }
+        "height" => { if parse_bounded_f32(val, 120.0, 100000.0) is .Some(v) { cfg.height = v } }
+        "cwd" => { cfg.cwd = expand_tilde(val, home_dir) }
+        "fg" => { cfg.fg_hex = val }
+        "bg" => { cfg.bg_hex = val }
+        "cursor" => { cfg.cursor_hex = val }
+        "cursor_shape" => {
+            let sh = std.text.ascii_lower_str(val)
+            if sh == "block" || sh == "bar" || sh == "underline" {
+                cfg.cursor_shape = sh
+            }
+        }
+        "theme" => {
+            if val == "blood" || val == "dark" || val == "light" {
+                cfg.theme = val
+            }
+        }
+        _ => {
+            if parse_bool(val) is .Some(b) {
+                apply_config_bool(key, b, mut cfg)
+            }
+        }
+    }
+}
+
 pub fn parse_config_text(text: str, home_dir: str, move base: BsConfig) -> BsConfig {
     let cfg = base
     for raw_line in text.lines() {
@@ -290,91 +325,7 @@ pub fn parse_config_text(text: str, home_dir: str, move base: BsConfig) -> BsCon
         if val.is_empty() {
             continue
         }
-        match key {
-            "shell" => { cfg.shell = val }
-            "font" => { cfg.font = val }
-            "font_size" => {
-                let sz = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
-                if sz >= 6.0 && sz <= 48.0 {
-                    cfg.font_size = sz.to_f32()
-                }
-            }
-            "pad_x" => {
-                let px = std.num.parse_f64(val) catch { Malformed { .. } => -1.0 }
-                if px >= 0.0 && px <= 64.0 {
-                    cfg.pad_x = px.to_f32()
-                }
-            }
-            "pad_y" => {
-                let py = std.num.parse_f64(val) catch { Malformed { .. } => -1.0 }
-                if py >= 0.0 && py <= 64.0 {
-                    cfg.pad_y = py.to_f32()
-                }
-            }
-            "cwd" => { cfg.cwd = expand_tilde(val, home_dir) }
-            "fg" => { cfg.fg_hex = val }
-            "bg" => { cfg.bg_hex = val }
-            "cursor" => { cfg.cursor_hex = val }
-            "cursor_shape" => {
-                let sh = std.text.ascii_lower_str(val)
-                if sh == "block" || sh == "bar" || sh == "underline" {
-                    cfg.cursor_shape = sh
-                }
-            }
-            "cursor_blink" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.cursor_blink = b
-                }
-            }
-            "splash" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.splash = b
-                }
-            }
-            "gpu" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.gpu = b
-                }
-            }
-            "font_cache" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.font_cache = b
-                }
-            }
-            "metrics_cache" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.metrics_cache = b
-                }
-            }
-            "gpu_cache" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.gpu_cache = b
-                }
-            }
-            "early_pty" => {
-                if parse_bool(val) is .Some(b) {
-                    cfg.early_pty = b
-                }
-            }
-            "theme" => {
-                if val == "blood" || val == "dark" || val == "light" {
-                    cfg.theme = val
-                }
-            }
-            "width" => {
-                let w = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
-                if w >= 200.0 {
-                    cfg.width = w.to_f32()
-                }
-            }
-            "height" => {
-                let h = std.num.parse_f64(val) catch { Malformed { .. } => 0.0 }
-                if h >= 120.0 {
-                    cfg.height = h.to_f32()
-                }
-            }
-            _ => {}
-        }
+        apply_config_entry(key, move val, home_dir, mut cfg)
     }
     cfg
 }
@@ -384,11 +335,6 @@ priv fn resolve_config_dir(home_dir: str, xdg_config_home: str) -> str {
         return std.path.join(xdg_config_home, "bloodshell")
     }
     std.path.join(std.path.join(home_dir, ".config"), "bloodshell")
-}
-
-pub fn config_dir(home_dir: str) -> str needs { std.sys.Env } {
-    let xdg_home = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    resolve_config_dir(home_dir, xdg_home)
 }
 
 pub struct ConfigStamp {

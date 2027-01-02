@@ -33,7 +33,7 @@ pkgver() {
 build() {
   cd "${srcdir}/${pkgname}"
   if ! command -v blood >/dev/null 2>&1; then
-    echo "error: the 'blood' compiler (v0.0.28+) must be installed and on PATH" >&2
+    echo "error: the 'blood' compiler (v0.0.30+) must be installed and on PATH" >&2
     return 1
   fi
   blood pkg lock

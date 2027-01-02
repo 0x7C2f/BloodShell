@@ -7,9 +7,9 @@ inputs:
   wgpu-sha256:
     default: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
   blood-version:
-    default: "0.0.28"
+    default: "0.0.30"
   blood-sha256:
-    default: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+    default: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
 
 runs:
   using: composite

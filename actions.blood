@@ -1,0 +1,161 @@
+namespace bloodshell
+
+// Pane-action handlers extracted from `drain_actions_inner` so the action
+// drain loop stays small and each arm is a separately-named, testable unit.
+
+/// Send raw bytes to the session when one exists, otherwise to the PTY.
+pub fn handle_send_bytes(
+    move session: Option<ui.terminal.LocalSession>,
+    move pty: Option<pty.Pty>,
+    b: std.bytes.Bytes,
+) -> (Option<ui.terminal.LocalSession>, Option<pty.Pty>)
+    needs { pty.PtySys, std.os.Libc }
+{
+    let s = session
+    let p = pty
+    match move s {
+        .Some(s2) => {
+            let _ = s2.send(b.view_of()) catch { std.sys.IoError { .. } => 0u64 }
+            s = .Some(s2)
+        }
+        .None => {
+            s = .None
+            match move p {
+                .Some(p2) => {
+                    let _ = p2.write_some(b.view_of()) catch { std.sys.IoError { .. } => 0u64 }
+                    p = .Some(p2)
+                }
+                .None => {
+                    p = .None
+                }
+            }
+        }
+    }
+    (s, p)
+}
+
+/// Resize the session when one exists, otherwise resize the PTY.
+pub fn handle_resize_pty(
+    move session: Option<ui.terminal.LocalSession>,
+    move pty: Option<pty.Pty>,
+    size: vt.GridSize,
+    pixels: Option<vt.PixelSize>,
+) -> (Option<ui.terminal.LocalSession>, Option<pty.Pty>)
+    needs { pty.PtySys, std.os.Libc, std.sys.Stdio }
+{
+    let s = session
+    let p = pty
+    match move s {
+        .Some(s2) => {
+            let _ = s2.resize(size, pixels) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
+            s = .Some(s2)
+        }
+        .None => {
+            s = .None
+            match move p {
+                .Some(p2) => {
+                    let _ = p2.resize(pty.WinSize { rows: size.rows.to_u16(), cols: size.cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
+                    p = .Some(p2)
+                }
+                .None => {
+                    p = .None
+                }
+            }
+        }
+    }
+    (s, p)
+}
+
+/// Write `text` to the window clipboard when a window exists.
+pub fn handle_copy_text(
+    move win: Option<ui.Window>,
+    text: str,
+) -> Option<ui.Window>
+    needs { ui.WindowHost }
+{
+    let w = win
+    match move w {
+        .Some(w2) => {
+            let _ = w2.clipboard_write(text)
+            w = .Some(w2)
+        }
+        .None => {
+            w = .None
+        }
+    }
+    w
+}
+
+/// Set the window title, defaulting to "BloodShell" for an empty title.
+pub fn handle_title_changed(
+    move win: Option<ui.Window>,
+    title: str,
+) -> Option<ui.Window>
+    needs { ui.WindowHost }
+{
+    let w = win
+    match move w {
+        .Some(w2) => {
+            if title.len() > 0u64 {
+                let _ = w2.set_title(title)
+            } else {
+                let _ = w2.set_title("BloodShell")
+            }
+            w = .Some(w2)
+        }
+        .None => {
+            w = .None
+        }
+    }
+    w
+}
+
+/// Handle a `RequestPaste` action: read the clipboard, paste into the pane, and
+/// drain any nested actions the paste produced (bounded by `depth`).
+pub fn handle_request_paste(
+    move session: Option<ui.terminal.LocalSession>,
+    move pty: Option<pty.Pty>,
+    move win: Option<ui.Window>,
+    move pane: Option<ui.terminal.PaneState>,
+    now_ns: u64,
+    depth: u64,
+) -> (Option<ui.terminal.LocalSession>, Option<pty.Pty>, Option<ui.Window>, Option<ui.terminal.PaneState>)
+    needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl }
+{
+    let s = session
+    let p = pty
+    let w = win
+    let pn = pane
+
+    let maybe_text: Option<str> = match move w {
+        .Some(w2) => {
+            let t = w2.clipboard_read()
+            w = .Some(w2)
+            t
+        }
+        .None => {
+            w = .None
+            .None
+        },
+    }
+    if maybe_text is .Some(text) {
+        let nested: Vec<ui.terminal.PaneAction> = []
+        match move pn {
+            .Some(pn2) => {
+                pn2.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut nested)
+                pn = .Some(pn2)
+            }
+            .None => {
+                pn = .None
+            }
+        }
+        if nested.len() > 0u64 && depth < 4u64 {
+            let (s2, p2, w2, pn2) = drain_actions_inner(s, p, w, pn, mut nested, now_ns, depth + 1u64)
+            s = s2
+            p = p2
+            w = w2
+            pn = pn2
+        }
+    }
+    (s, p, w, pn)
+}

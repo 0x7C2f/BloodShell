@@ -6,6 +6,7 @@ on:
     paths:
       - "*.blood"
       - "native/bs_wl.c"
+      - "native/bs_sh.c"
       - "package.lock"
       - "install.sh"
   workflow_dispatch:
@@ -120,8 +121,14 @@ jobs:
 
           replace_once("package.blood", r'^(\s*version:\s*")[^"]+(")', rf'\g<1>{ver}\g<2>')
           replace_once("update.blood", r'^(pub const VERSION: str = ")[^"]+(")', rf'\g<1>{ver}\g<2>')
+          for doc in ("docs/index.html", "wiki/Startup-Splash.md", "wiki/Scripting-and-CLI.md"):
+              p = Path(doc)
+              text = p.read_text(encoding="utf-8")
+              updated, count = re.subn(r'((?:BloodShell\s+v|bs\s+|>\s+v))\d+\.\d+\.\d+', rf'\g<1>{ver}', text)
+              if count:
+                  p.write_text(updated, encoding="utf-8")
           PY
-          git add package.blood update.blood
+          git add package.blood update.blood docs/index.html wiki/Startup-Splash.md wiki/Scripting-and-CLI.md
           if ! git diff --cached --quiet; then
             git commit -m "chore: sync version to ${NEW_TAG}"
             git pull --rebase origin main
@@ -235,13 +242,13 @@ jobs:
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --include-path "*.blood" --include-path "native/bs_wl.c" --include-path "package.lock" --include-path "install.sh" --output CHANGELOG.md
+          args: --include-path "*.blood" --include-path "native/bs_wl.c" --include-path "native/bs_sh.c" --include-path "package.lock" --include-path "install.sh" --output CHANGELOG.md
 
       - name: Generate docs/changelog.json
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --include-path "*.blood" --include-path "native/bs_wl.c" --include-path "package.lock" --include-path "install.sh" --context --output docs/changelog.json
+          args: --include-path "*.blood" --include-path "native/bs_wl.c" --include-path "native/bs_sh.c" --include-path "package.lock" --include-path "install.sh" --context --output docs/changelog.json
 
       - name: Commit and push changelog
         run: |

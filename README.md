@@ -20,7 +20,7 @@ A minimal native terminal emulator written in [Blood](https://blood-lang.org), b
 
 ## Install
 
-Requires Linux (`x86_64` / `aarch64`), Blood `0.0.28`+, Clang, `wgpu-native` v29, and Wayland/XCB/`xkbcommon`/FreeType/HarfBuzz/Fontconfig dev packages - see [Installation](wiki/Installation.md) for manual builds and troubleshooting.
+Requires Linux (`x86_64` / `aarch64`), Blood `0.0.30`+, Clang, `wgpu-native` v29, and Wayland/XCB/`xkbcommon`/FreeType/HarfBuzz/Fontconfig dev packages - see [Installation](wiki/Installation.md) for manual builds and troubleshooting.
 
 ```sh
 # Arch Linux / CachyOS (AUR)

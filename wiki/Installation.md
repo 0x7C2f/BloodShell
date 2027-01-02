@@ -2,7 +2,7 @@
 
 ## Requirements (Linux)
 
-- [Blood](https://blood-lang.org) compiler (`0.0.28`+)
+- [Blood](https://blood-lang.org) compiler (`0.0.30`+)
 - `clang` and a Vulkan driver
 - `wgpu-native` v29 (`webgpu/webgpu.h`, `webgpu/wgpu.h`, `libwgpu_native.so`)
 - Development packages for Wayland, XCB, `xkbcommon`, FreeType, HarfBuzz, and Fontconfig
@@ -47,5 +47,5 @@ blood build -o ~/.local/bin/bs
 
 ## Troubleshooting
 
-- **`built without the wgpu-native v29 renderer`** - ensure `webgpu/webgpu.h` and `webgpu/wgpu.h` are installed in `/usr/local/include/webgpu/` or `/usr/include/webgpu/` and `libwgpu_native.so` is in `/usr/local/lib/` (then run `sudo ldconfig`). Blood `0.0.28` refuses external-package C headers outside system include paths.
+- **`built without the wgpu-native v29 renderer`** - ensure `webgpu/webgpu.h` and `webgpu/wgpu.h` are installed in `/usr/local/include/webgpu/` or `/usr/include/webgpu/` and `libwgpu_native.so` is in `/usr/local/lib/` (then run `sudo ldconfig`). Blood `0.0.30` refuses external-package C headers outside system include paths.
 - **Icons render as boxes (`▯`)** - install a Nerd Font Mono family (e.g. `ttf-firacode-nerd` or `ttf-hack-nerd`) and confirm it with `fc-list :mono family`.

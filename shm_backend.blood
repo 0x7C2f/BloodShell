@@ -143,46 +143,51 @@ priv fn shm_grid_size(win_w: i32, win_h: i32, cell_w: i32, cell_h: i32, pad_x: i
     (rows, cols)
 }
 
+priv fn shm_cell_flags(term: vt.Terminal, r: u64, c: u64, has_bg: bool) -> u32 {
+    let st = term.style_at(r, c)
+    let flags: u32 = 0u32
+    if st.has_attr(vt.ATTR_BOLD) { flags = flags | 1u32 }
+    if st.has_attr(vt.ATTR_DIM) { flags = flags | 2u32 }
+    if st.underline() != .None { flags = flags | 4u32 }
+    if st.has_attr(vt.ATTR_REVERSE) { flags = flags | 8u32 }
+    if st.has_attr(vt.ATTR_STRIKE) { flags = flags | 16u32 }
+    if has_bg { flags = flags | 32u32 }
+    flags
+}
+
+priv fn shm_draw_cursor(term: vt.Terminal, theme: ui.terminal.Theme, cur_rgb: u32) needs { BsWl } {
+    let cur = term.cursor()
+    if !cur.visible || term.viewport_offset() != 0u64 {
+        return
+    }
+    let shape: i32 = match cur.shape {
+        .Block => 0i32
+        .Underline => 1i32
+        .Bar => 2i32
+    }
+    BsWl.draw_cursor(cur.col.to_i32(), cur.row.to_i32(), cur_rgb, shape)
+    let cp = term.cell(cur.row, cur.col).codepoint()
+    if cp > 32u32 && shape == 0i32 {
+        BsWl.draw_cell(cur.col.to_i32(), cur.row.to_i32(), cp, pack_rgb(theme.cursor_text), cur_rgb, 0u32)
+    }
+}
+
 priv fn render_shm_frame(term: vt.Terminal, theme: ui.terminal.Theme) needs { BsWl } {
     let def_bg = pack_rgb(theme.bg)
     let def_fg = pack_rgb(theme.fg)
-    let cur_rgb = pack_rgb(theme.cursor)
     if BsWl.begin_frame(def_bg) == 0i32 {
         return
     }
-    let rows = term.rows()
-    let cols = term.cols()
-    for r in 0u64..rows {
-        for c in 0u64..cols {
-            let cell = term.cell(r, c)
+    for r in 0u64..term.rows() {
+        for c in 0u64..term.cols() {
             let st = term.style_at(r, c)
             let (fg, _) = resolve_color(st.fg(), def_fg, theme.ansi)
             let (bg, has_bg) = resolve_color(st.bg(), def_bg, theme.ansi)
-            let cp = cell.codepoint()
-            let flags: u32 = 0u32
-            if st.has_attr(vt.ATTR_BOLD) { flags = flags | 1u32 }
-            if st.has_attr(vt.ATTR_DIM) { flags = flags | 2u32 }
-            if st.underline() != .None { flags = flags | 4u32 }
-            if st.has_attr(vt.ATTR_REVERSE) { flags = flags | 8u32 }
-            if st.has_attr(vt.ATTR_STRIKE) { flags = flags | 16u32 }
-            if has_bg { flags = flags | 32u32 }
-            BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, bg, flags)
+            let cp = term.cell(r, c).codepoint()
+            BsWl.draw_cell(c.to_i32(), r.to_i32(), cp, fg, bg, shm_cell_flags(term, r, c, has_bg))
         }
     }
-    let cur = term.cursor()
-    if cur.visible && term.viewport_offset() == 0u64 {
-        let shape: i32 = match cur.shape {
-            .Block => 0i32
-            .Underline => 1i32
-            .Bar => 2i32
-        }
-        BsWl.draw_cursor(cur.col.to_i32(), cur.row.to_i32(), cur_rgb, shape)
-        let cur_cell = term.cell(cur.row, cur.col)
-        let cp = cur_cell.codepoint()
-        if cp > 32u32 && shape == 0i32 {
-            BsWl.draw_cell(cur.col.to_i32(), cur.row.to_i32(), cp, pack_rgb(theme.cursor_text), cur_rgb, 0u32)
-        }
-    }
+    shm_draw_cursor(term, theme, pack_rgb(theme.cursor))
     BsWl.end_frame()
 }
 
@@ -223,45 +228,185 @@ pub fn child_env_policy(exec_prog: str, term: str) -> pty.EnvPolicy {
     }
 }
 
-pub fn run_shm_shell(
-    move cfg: BsConfig,
-    program: str,
-    show_splash: bool,
-    move term_theme: ui.terminal.Theme,
-    update_notice: str,
-    reload_ctx: ShmReloadCtx,
-) -> u8 needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let est_cw: i32 = (cfg.font_size.to_f64() * 0.65).to_i32() + 1i32
-    let est_ch: i32 = (cfg.font_size.to_f64() * 1.35).to_i32() + 2i32
-    let (est_rows, est_cols) = shm_grid_size(
-        cfg.width.to_i32(),
-        cfg.height.to_i32(),
-        est_cw,
-        est_ch,
-        cfg.pad_x.to_i32(),
-        cfg.pad_y.to_i32(),
+priv fn shm_sync_grid_size(mut term: vt.Terminal, mut p: pty.Pty) -> bool
+    needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio }
+{
+    let (nr, nc) = shm_grid_size(
+        BsWl.win_w(),
+        BsWl.win_h(),
+        BsWl.cell_w(),
+        BsWl.cell_h(),
+        BsWl.pad_x(),
+        BsWl.pad_y(),
     )
-    // TERM/COLORTERM defaults: a missing or dumb TERM leaves the child in
-    // monochrome mode, so fall back to a 256-color/truecolor environment. An
-    // explicit TERM (e.g. xterm-kitty or screen-256color) is never overridden.
-    let env_policy = child_env_policy(cfg.exec_prog, std.sys.Env.var("TERM") ?? "")
-    let font_cache_flag: i32 = if cfg.font_cache { 1i32 } else { 0i32 }
+    if nr != term.rows() || nc != term.cols() {
+        term.resize(nr, nc)
+        p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+        }
+        return true
+    }
+    false
+}
 
-    let early_pty: Option<pty.Pty> = if cfg.early_pty {
-        let ws0 = pty.WinSize { rows: est_rows.to_u16(), cols: est_cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }
-        let opts0 = pty.SpawnOptions { cwd: cfg.cwd.clone(), env: env_policy.clone(), size: ws0 }
-        let p0 = pty.Pty.spawn(program, cfg.exec_args.view_of(), opts0) catch {
-            err => {
-                std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
-                return 1u8
+priv fn shm_apply_config_reload(rcfg: BsConfig, cur_cfg: BsConfig, mut term: vt.Terminal, mut p: pty.Pty) -> ui.terminal.Theme
+    needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio }
+{
+    let next_theme = resolve_theme(rcfg)
+    if rcfg.cursor_shape != cur_cfg.cursor_shape || rcfg.cursor_blink != cur_cfg.cursor_blink {
+        term.feed_str(cursor_style_seq(rcfg.cursor_shape, rcfg.cursor_blink))
+    }
+    if rcfg.font != cur_cfg.font
+        || rcfg.font_size != cur_cfg.font_size
+        || rcfg.pad_x != cur_cfg.pad_x
+        || rcfg.pad_y != cur_cfg.pad_y
+    {
+        let _ = provide { std.mem.Arena } {
+            let cfont = std.ffi.CStr.from_str(rcfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
+            BsWl.reload_font(
+                cfont,
+                rcfg.font_size.to_f64(),
+                rcfg.pad_x.to_i32(),
+                rcfg.pad_y.to_i32(),
+                if rcfg.font_cache { 1i32 } else { 0i32 },
+            )
+        }
+        let _ = shm_sync_grid_size(mut term, mut p)
+    }
+    next_theme
+}
+
+priv fn shm_poll_keys(mut p: pty.Pty, mut key_buf: Vec<u8>) -> bool
+    needs { BsWl, pty.PtySys, std.os.Libc }
+{
+    loop {
+        let n = BsWl.poll_key(mut key_buf.items.slice_mut(0u64, key_buf.len()), 64i32)
+        if n < 0i32 {
+            return false
+        }
+        if n == 0i32 {
+            return true
+        }
+        p.write_all(key_buf.view_of()[0u64..n.to_u64()]) catch {
+            std.sys.IoError { .. } => return false
+        }
+    }
+}
+
+priv fn shm_handle_clicks(term: vt.Terminal)
+    needs { BsWl }
+{
+    let c_col: i32 = 0i32
+    let c_row: i32 = 0i32
+    let c_ctrl: i32 = 0i32
+    while BsWl.poll_click(mut c_col, mut c_row, mut c_ctrl) != 0i32 {
+        let mouse_app = term.modes().mouse_tracking != .None
+        if (c_ctrl == 0i32 && mouse_app) || c_row < 0i32 || c_col < 0i32 {
+            continue
+        }
+        let row = c_row.to_u64()
+        let col = c_col.to_u64()
+        if row >= term.rows() || col >= term.cols() {
+            continue
+        }
+        if term.hyperlink_at(row, col) is .Some(hl) && is_safe_url(hl.uri) {
+            open_url_safe(hl.uri)
+        } else if url_at_col(term.row_text(row), col) is .Some(u) {
+            open_url_safe(u)
+        }
+    }
+}
+
+priv fn shm_drain_pty(pty_fd: i32, mut p: pty.Pty, mut term: vt.Terminal, mut pty_buf: std.bytes.Bytes) -> (bool, bool)
+    needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Clock }
+{
+    let drain_start = std.sys.Clock.now()
+    let did_read = false
+    loop (reads: u64 = 0u64) {
+        pty_buf.clear()
+        let rn = p.read_some(mut pty_buf) catch { std.sys.IoError { .. } => 0u64 }
+        if rn == 0u64 {
+            return (!p.is_eof(), did_read)
+        }
+        term.feed(pty_buf.view_of())
+        did_read = true
+        if reads >= 256u64 || std.sys.Clock.now() - drain_start >= 8000000u64 {
+            return (true, did_read)
+        }
+        let more = BsWl.wait_event(pty_fd, 0i32)
+        if (more & 4i32) != 0i32 {
+            return (false, did_read)
+        }
+        if (more & 2i32) != 0i32 {
+            continue(reads + 1u64)
+        }
+        return (true, did_read)
+    }
+}
+
+priv fn shm_drain_term_events(mut term: vt.Terminal, mut p: pty.Pty, mut events: Vec<vt.Event>)
+    needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio }
+{
+    events.clear()
+    term.drain_events(mut events)
+    for i in 0u64..events.len() {
+        if events.get_cloned(i) is .Some(ev) {
+            match ev {
+                .Title(t) => {
+                    let _ = provide { std.mem.Arena } {
+                        let ct = std.ffi.CStr.from_str(if t.is_empty() { "BloodShell" } else { t }) catch { std.Malformed { .. } => c"BloodShell" }
+                        BsWl.set_title(ct)
+                    }
+                }
+                .Reply(b) => {
+                    p.write_all(b.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty reply failed") }
+                }
+                _ => {}
             }
         }
-        .Some(p0)
-    } else {
-        .None
     }
+}
 
-    let rc = provide { std.mem.Arena } {
+priv fn shm_spawn_pty_with_fallback(
+    move early_pty: Option<pty.Pty>,
+    est_rows: u64,
+    est_cols: u64,
+    rows: u64,
+    cols: u64,
+    program: str,
+    cfg: BsConfig,
+    env_policy: pty.EnvPolicy,
+) -> Option<pty.Pty>
+    needs { pty.PtySys, std.os.Libc, std.sys.Stdio }
+{
+    match move early_pty {
+        .Some(p0) => {
+            if rows != est_rows || cols != est_cols {
+                p0.resize(pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
+                }
+            }
+            .Some(p0)
+        }
+        .None => {
+            let ws = pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }
+            let opts = pty.SpawnOptions { cwd: cfg.cwd.clone(), env: env_policy.clone(), size: ws }
+            let spawned = pty.Pty.spawn(program, cfg.exec_args.view_of(), opts) catch {
+                err => {
+                    std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+                    return .None
+                }
+            }
+            .Some(spawned)
+        }
+    }
+}
+
+priv fn shm_open_window(cfg: BsConfig, bg_rgb: u32) -> i32
+    needs { BsWl }
+{
+    let font_cache_flag: i32 = if cfg.font_cache { 1i32 } else { 0i32 }
+    provide { std.mem.Arena } {
         let c_title = std.ffi.CStr.from_str(cfg.title) catch { std.Malformed { .. } => c"BloodShell" }
         let c_font = std.ffi.CStr.from_str(cfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
         BsWl.open(
@@ -272,253 +417,172 @@ pub fn run_shm_shell(
             cfg.pad_y.to_i32(),
             cfg.width.to_i32(),
             cfg.height.to_i32(),
-            pack_rgb(term_theme.bg),
+            bg_rgb,
             font_cache_flag,
         )
     }
-    if rc != 0i32 {
-        match move early_pty {
-            .Some(p0) => {
-                let _ = p0.kill_and_close()
-            }
-            .None => {}
-        }
-        std.sys.Stdio.eprintln("bs: Wayland wl_shm init failed (code $rc)")
-        return 1u8
-    }
+}
 
-    let (rows, cols) = shm_grid_size(
-        BsWl.win_w(),
-        BsWl.win_h(),
-        BsWl.cell_w(),
-        BsWl.cell_h(),
-        BsWl.pad_x(),
-        BsWl.pad_y(),
-    )
-    let p: pty.Pty = match move early_pty {
-        .Some(p0) => {
-            if rows != est_rows || cols != est_cols {
-                p0.resize(pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
-                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                }
-            }
-            p0
-        }
-        .None => {
-            let ws = pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }
-            let opts = pty.SpawnOptions { cwd: cfg.cwd.clone(), env: env_policy, size: ws }
-            pty.Pty.spawn(program, cfg.exec_args.view_of(), opts) catch {
-                err => {
-                    BsWl.close()
-                    std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
-                    return 1u8
-                }
-            }
-        }
-    }
-    let pty_fd: i32 = match p.wait_handle().as_raw_fd() {
-        .Some(fd) => fd
-        .None => -1i32
-    }
-
+priv fn shm_init_term(rows: u64, cols: u64, cfg: BsConfig, program: str, show_splash: bool, update_notice: str) -> vt.Terminal needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let term = vt.Terminal.new(rows, cols)
-    let cseq = cursor_style_seq(cfg.cursor_shape, cfg.cursor_blink)
-    term.feed_str(cseq)
+    term.feed_str(cursor_style_seq(cfg.cursor_shape, cfg.cursor_blink))
     if show_splash {
         term.feed_str(startup_banner_with(program, cfg.gpu_cache))
     }
     if !update_notice.is_empty() {
         term.feed_str(update_notice)
     }
+    term
+}
 
-        let pty_buf = std.bytes.Bytes.with_capacity(262144u64)
-        let key_buf = Vec.filled(64u64, 0u8)
-        let events: Vec<vt.Event> = []
-        let cur_cfg = cfg
-        let cur_theme = term_theme
-        let cfg_stamp = config_stamp(reload_ctx.home_dir, reload_ctx.explicit_config_path)
-        let last_cfg_check_ns: u64 = std.sys.Clock.now()
-        let running: bool = true
-        let dirty: bool = true
-        let last_render_ns: u64 = 0u64
-
-        while running && !p.is_eof() {
-            let now_ns = std.sys.Clock.now()
-            BsWl.set_alt_screen(if term.is_alt_screen() { 1i32 } else { 0i32 })
-            let (next_last_cfg_check_ns, next_cfg_stamp, maybe_new_cfg) = config_reload_check(
-                last_cfg_check_ns,
-                now_ns,
-                move cfg_stamp,
-                reload_ctx.home_dir,
-                reload_ctx.fallback_shell,
-                reload_ctx.explicit_config_path,
-                reload_ctx.raw_args.view_of(),
-            )
-            last_cfg_check_ns = next_last_cfg_check_ns
-            cfg_stamp = next_cfg_stamp
-            if maybe_new_cfg is .Some(rcfg) {
-                cur_theme = resolve_theme(rcfg)
-                if rcfg.cursor_shape != cur_cfg.cursor_shape || rcfg.cursor_blink != cur_cfg.cursor_blink {
-                    term.feed_str(cursor_style_seq(rcfg.cursor_shape, rcfg.cursor_blink))
-                }
-                if rcfg.font != cur_cfg.font
-                    || rcfg.font_size != cur_cfg.font_size
-                    || rcfg.pad_x != cur_cfg.pad_x
-                    || rcfg.pad_y != cur_cfg.pad_y
-                {
-                    let _ = provide { std.mem.Arena } {
-                        let cfont = std.ffi.CStr.from_str(rcfg.font) catch { std.Malformed { .. } => c"FiraCode Nerd Font Mono" }
-                        BsWl.reload_font(
-                            cfont,
-                            rcfg.font_size.to_f64(),
-                            rcfg.pad_x.to_i32(),
-                            rcfg.pad_y.to_i32(),
-                            if rcfg.font_cache { 1i32 } else { 0i32 },
-                        )
-                    }
-                    let (nr, nc) = shm_grid_size(
-                        BsWl.win_w(),
-                        BsWl.win_h(),
-                        BsWl.cell_w(),
-                        BsWl.cell_h(),
-                        BsWl.pad_x(),
-                        BsWl.pad_y(),
-                    )
-                    if nr != term.rows() || nc != term.cols() {
-                        term.resize(nr, nc)
-                        p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
-                            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                        }
-                    }
-                }
-                cur_cfg = rcfg
-                dirty = true
-            }
-            if dirty && (last_render_ns == 0u64 || now_ns - last_render_ns >= 8000000u64) {
-                render_shm_frame(term, cur_theme)
-                last_render_ns = std.sys.Clock.now()
-                dirty = false
-            }
-
-            let wait_ms: i32 = if dirty { 4i32 } else { 50i32 }
-            let ev_flags = BsWl.wait_event(pty_fd, wait_ms)
-            if (ev_flags & 4i32) != 0i32 {
-                running = false
-                break
-            }
-            if (ev_flags & 8i32) != 0i32 {
-                let (nr, nc) = shm_grid_size(
-                    BsWl.win_w(),
-                    BsWl.win_h(),
-                    BsWl.cell_w(),
-                    BsWl.cell_h(),
-                    BsWl.pad_x(),
-                    BsWl.pad_y(),
-                )
-                if nr != term.rows() || nc != term.cols() {
-                    term.resize(nr, nc)
-                    p.resize(pty.WinSize { rows: nr.to_u16(), cols: nc.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch {
-                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed")
-                    }
-                    dirty = true
-                }
-            }
-
-            loop {
-                let n = BsWl.poll_key(mut key_buf.items.slice_mut(0u64, key_buf.len()), 64i32)
-                if n < 0i32 {
-                    running = false
-                    break
-                }
-                if n == 0i32 {
-                    break
-                }
-                p.write_all(key_buf.view_of()[0u64..n.to_u64()]) catch {
-                    std.sys.IoError { .. } => {
-                        running = false
-                        break
-                    }
-                }
-            }
-
-            let scroll_lines = BsWl.poll_scroll()
-            if scroll_lines != 0i32 {
-                term.scroll(vt.ScrollTarget.Delta(scroll_lines.to_i64()))
-                dirty = true
-            }
-
-            // Open OSC 8 hyperlinks or plain URLs on Left-Click (when not in mouse-tracking mode) or Ctrl+Left-Click
-            let c_col: i32 = 0i32
-            let c_row: i32 = 0i32
-            let c_ctrl: i32 = 0i32
-            while BsWl.poll_click(mut c_col, mut c_row, mut c_ctrl) != 0i32 {
-                let mouse_app = term.modes().mouse_tracking != .None
-                if (c_ctrl != 0i32 || !mouse_app) && c_row >= 0i32 && c_col >= 0i32 {
-                    let row = c_row.to_u64()
-                    let col = c_col.to_u64()
-                    if row < term.rows() && col < term.cols() {
-                        if term.hyperlink_at(row, col) is .Some(hl) && is_safe_url(hl.uri) {
-                            open_url_safe(hl.uri)
-                        } else if url_at_col(term.row_text(row), col) is .Some(u) {
-                            open_url_safe(u)
-                        }
-                    }
-                }
-            }
-
-            if (ev_flags & 2i32) != 0i32 {
-                let drain_start = std.sys.Clock.now()
-                loop (reads: u64 = 0u64) {
-                    pty_buf.clear()
-                    let rn = p.read_some(mut pty_buf) catch { std.sys.IoError { .. } => 0u64 }
-                    if rn > 0u64 {
-                        term.feed(pty_buf.view_of())
-                        dirty = true
-                        if reads < 256u64 && std.sys.Clock.now() - drain_start < 8000000u64 {
-                            let more = BsWl.wait_event(pty_fd, 0i32)
-                            if (more & 4i32) != 0i32 {
-                                running = false
-                                break
-                            }
-                            if (more & 2i32) != 0i32 {
-                                continue(reads + 1u64)
-                            }
-                        }
-                    } else if p.is_eof() {
-                        running = false
-                    }
-                    break
-                }
-                if dirty {
-                    events.clear()
-                    term.drain_events(mut events)
-                    for i in 0u64..events.len() {
-                        if events.get_cloned(i) is .Some(ev) {
-                            match ev {
-                                .Title(t) => {
-                                    let _ = provide { std.mem.Arena } {
-                                        let ct = std.ffi.CStr.from_str(if t.is_empty() { "BloodShell" } else { t }) catch { std.Malformed { .. } => c"BloodShell" }
-                                        BsWl.set_title(ct)
-                                    }
-                                }
-                                .Reply(b) => {
-                                    p.write_all(b.view_of()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty reply failed") }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            } else if dirty {
-                render_shm_frame(term, cur_theme)
-                last_render_ns = std.sys.Clock.now()
-                dirty = false
-            }
-
-            if p.try_wait().is_some() {
-                running = false
-            }
+priv fn shm_handle_frame_events(
+    ev_flags: i32,
+    pty_fd: i32,
+    mut p: pty.Pty,
+    mut term: vt.Terminal,
+    mut pty_buf: std.bytes.Bytes,
+    mut events: Vec<vt.Event>,
+    cur_theme: ui.terminal.Theme,
+    mut last_render_ns: u64,
+    mut dirty: bool,
+) -> bool
+    needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Clock }
+{
+    if (ev_flags & 2i32) != 0i32 {
+        let (still_running, did_read) = shm_drain_pty(pty_fd, mut p, mut term, mut pty_buf)
+        if did_read {
+            dirty = true
+            shm_drain_term_events(mut term, mut p, mut events)
         }
+        return still_running
+    }
+    if dirty {
+        render_shm_frame(term, cur_theme)
+        last_render_ns = std.sys.Clock.now()
+        dirty = false
+    }
+    true
+}
+
+priv fn shm_try_spawn_early(
+    cfg: BsConfig,
+    program: str,
+    est_rows: u64,
+    est_cols: u64,
+    env_policy: pty.EnvPolicy,
+) -> (bool, Option<pty.Pty>)
+    needs { pty.PtySys, std.os.Libc, std.sys.Stdio }
+{
+    if !cfg.early_pty {
+        return (true, .None)
+    }
+    let ws0 = pty.WinSize { rows: est_rows.to_u16(), cols: est_cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }
+    let opts0 = pty.SpawnOptions { cwd: cfg.cwd.clone(), env: env_policy.clone(), size: ws0 }
+    let p0 = pty.Pty.spawn(program, cfg.exec_args.view_of(), opts0) catch {
+        err => {
+            std.sys.Stdio.eprintln("bs: failed to spawn '$program': $err")
+            return (false, .None)
+        }
+    }
+    (true, .Some(p0))
+}
+
+priv fn close_pty_opt(move p: Option<pty.Pty>) needs { pty.PtySys, std.os.Libc } {
+    match move p {
+        .Some(p0) => { let _ = p0.kill_and_close() }
+        .None => {}
+    }
+}
+
+priv fn shm_maybe_render(term: vt.Terminal, cur_theme: ui.terminal.Theme, now_ns: u64, mut last_render_ns: u64, mut dirty: bool)
+    needs { BsWl, std.sys.Clock }
+{
+    if dirty && (last_render_ns == 0u64 || now_ns - last_render_ns >= 8000000u64) {
+        render_shm_frame(term, cur_theme)
+        last_render_ns = std.sys.Clock.now()
+        dirty = false
+    }
+}
+
+pub fn run_shm_shell(
+    move cfg: BsConfig,
+    program: str,
+    show_splash: bool,
+    move term_theme: ui.terminal.Theme,
+    update_notice: str,
+    reload_ctx: ShmReloadCtx,
+) -> u8 needs { BsWl, pty.PtySys, std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let est_cw: i32 = (cfg.font_size.to_f64() * 0.65).to_i32() + 1i32
+    let est_ch: i32 = (cfg.font_size.to_f64() * 1.35).to_i32() + 2i32
+    let (est_rows, est_cols) = shm_grid_size(cfg.width.to_i32(), cfg.height.to_i32(), est_cw, est_ch, cfg.pad_x.to_i32(), cfg.pad_y.to_i32())
+    let env_policy = child_env_policy(cfg.exec_prog, std.sys.Env.var("TERM") ?? "")
+
+    let (early_ok, early_pty) = shm_try_spawn_early(cfg, program, est_rows, est_cols, env_policy)
+    if !early_ok {
+        close_pty_opt(move early_pty)
+        return 1u8
+    }
+
+    if shm_open_window(cfg, pack_rgb(term_theme.bg)) != 0i32 {
+        close_pty_opt(move early_pty)
+        std.sys.Stdio.eprintln("bs: Wayland wl_shm init failed")
+        return 1u8
+    }
+
+    let (rows, cols) = shm_grid_size(BsWl.win_w(), BsWl.win_h(), BsWl.cell_w(), BsWl.cell_h(), BsWl.pad_x(), BsWl.pad_y())
+    let maybe_p = shm_spawn_pty_with_fallback(move early_pty, est_rows, est_cols, rows, cols, program, cfg, env_policy)
+    let p: pty.Pty = match move maybe_p {
+        .Some(p0) => p0
+        .None => {
+            BsWl.close()
+            return 1u8
+        }
+    }
+    let pty_fd: i32 = p.wait_handle().as_raw_fd() ?? -1i32
+    let term = shm_init_term(rows, cols, cfg, program, show_splash, update_notice)
+    let pty_buf = std.bytes.Bytes.with_capacity(262144u64)
+    let key_buf = Vec.filled(64u64, 0u8)
+    let events: Vec<vt.Event> = []
+    let cur_cfg = cfg
+    let cur_theme = term_theme
+    let cfg_stamp = config_stamp(reload_ctx.home_dir, reload_ctx.explicit_config_path)
+    let last_cfg_check_ns: u64 = std.sys.Clock.now()
+    let running: bool = true
+    let dirty: bool = true
+    let last_render_ns: u64 = 0u64
+
+    while running && !p.is_eof() {
+        let now_ns = std.sys.Clock.now()
+        BsWl.set_alt_screen(if term.is_alt_screen() { 1i32 } else { 0i32 })
+        let (next_check_ns, next_stamp, maybe_new_cfg) = config_reload_check(
+            last_cfg_check_ns, now_ns, move cfg_stamp,
+            reload_ctx.home_dir, reload_ctx.fallback_shell,
+            reload_ctx.explicit_config_path, reload_ctx.raw_args.view_of(),
+        )
+        last_cfg_check_ns = next_check_ns
+        cfg_stamp = next_stamp
+        if maybe_new_cfg is .Some(rcfg) {
+            cur_theme = shm_apply_config_reload(rcfg, cur_cfg, mut term, mut p)
+            cur_cfg = rcfg
+            dirty = true
+        }
+        shm_maybe_render(term, cur_theme, now_ns, mut last_render_ns, mut dirty)
+
+        let ev_flags = BsWl.wait_event(pty_fd, if dirty { 4i32 } else { 50i32 })
+        if (ev_flags & 4i32) != 0i32 { break }
+        if (ev_flags & 8i32) != 0i32 && shm_sync_grid_size(mut term, mut p) { dirty = true }
+        if !shm_poll_keys(mut p, mut key_buf) { break }
+
+        let scroll_lines = BsWl.poll_scroll()
+        if scroll_lines != 0i32 {
+            term.scroll(vt.ScrollTarget.Delta(scroll_lines.to_i64()))
+            dirty = true
+        }
+        shm_handle_clicks(term)
+
+        running = shm_handle_frame_events(ev_flags, pty_fd, mut p, mut term, mut pty_buf, mut events, cur_theme, mut last_render_ns, mut dirty)
+        if p.try_wait().is_some() { running = false }
+    }
 
     let _ = p.kill_and_close()
     BsWl.close()

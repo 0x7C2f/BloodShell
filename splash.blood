@@ -189,6 +189,35 @@ pub fn lookup_pci_name(vendor: str, device: str, pci_ids: str) -> str {
     vendor_name
 }
 
+priv fn resolve_pci_display_name(vendor: str, device: str, move key: str) -> str needs { std.sys.Fs } {
+    let a = read_file_trimmed("/usr/share/hwdata/pci.ids")
+    let pci_ids = if !a.is_empty() { a } else { read_file_trimmed("/usr/share/misc/pci.ids") }
+    if pci_ids.is_empty() {
+        return key
+    }
+    let found = lookup_pci_name(vendor, device, pci_ids)
+    if !found.is_empty() { found } else { key }
+}
+
+priv struct GpuCacheEntry {
+    home: str
+    cache_path: str
+    key: str
+    name: str
+}
+
+priv fn write_gpu_cache(entry: GpuCacheEntry) needs { std.sys.Fs, std.sys.Stdio } {
+    if entry.cache_path.is_empty() {
+        return
+    }
+    let _ = std.sys.Fs.make_dir_all(std.path.join(entry.home, ".bs")) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to create ~/.bs cache dir")
+    }
+    let _ = std.sys.write_text(entry.cache_path, "${entry.key}=${entry.name}\n") catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to write gpu cache")
+    }
+}
+
 priv fn read_gpu_summary(use_gpu_cache: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let home = std.sys.Env.var("HOME") ?? ""
     let cache_path = if use_gpu_cache && !home.is_empty() { std.path.join(std.path.join(home, ".bs"), "gpu.cache") } else { "" }
@@ -203,24 +232,8 @@ priv fn read_gpu_summary(use_gpu_cache: bool) -> str needs { std.sys.Fs, std.sys
             if !cached.is_empty() && cached.starts_with("$key=") {
                 return cached[(key.len() + 1u64)..cached.len()].trim()
             }
-            let pci_ids = {
-                let a = read_file_trimmed("/usr/share/hwdata/pci.ids")
-                if !a.is_empty() { a } else { read_file_trimmed("/usr/share/misc/pci.ids") }
-            }
-            let name = if !pci_ids.is_empty() {
-                let found = lookup_pci_name(vendor, device, pci_ids)
-                if !found.is_empty() { found } else { key.clone() }
-            } else {
-                key.clone()
-            }
-            if !cache_path.is_empty() {
-                let _ = std.sys.Fs.make_dir_all(std.path.join(home, ".bs")) catch {
-                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to create ~/.bs cache dir")
-                }
-                let _ = std.sys.write_text(cache_path, "$key=$name\n") catch {
-                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: failed to write gpu cache")
-                }
-            }
+            let name = resolve_pci_display_name(vendor, device, key.clone())
+            write_gpu_cache(GpuCacheEntry { home, cache_path, key, name: name.clone() })
             return name
         }
     }
@@ -295,10 +308,6 @@ pub fn startup_banner_with(shell_bin: str, use_gpu_cache: bool) -> str needs { s
     }
     s.push("\r\n")
     s
-}
-
-pub fn startup_banner(shell_bin: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    startup_banner_with(shell_bin, true)
 }
 
 test "system info parsers format cleanly" {

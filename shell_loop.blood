@@ -12,25 +12,25 @@ pub trait ShellRenderAdapter {
     /// Whether the loop should keep running (window/surface open and PTY alive).
     fn alive(this: Self) -> bool;
 
-    /// Final cleanup: release GPU media, close session/window/pty, etc.
-    fn cleanup(move this: Self);
+    /// Final cleanup: return any live linear session so `run_shell_loop` can close it.
+    fn cleanup(move this: Self) -> Option<ui.terminal.LocalSession>;
 
     // ---- Handle take/put (run_shell_loop borrows handles for IO) ----
 
     fn take_win(move this: Self) -> (Self, Option<ui.Window>);
-    fn put_win(move this: Self, win: Option<ui.Window>) -> Self;
+    fn put_win(move this: Self, move win: Option<ui.Window>) -> Self;
 
     fn take_session(move this: Self) -> (Self, Option<ui.terminal.LocalSession>);
-    fn put_session(move this: Self, session: Option<ui.terminal.LocalSession>) -> Self;
+    fn put_session(move this: Self, move session: Option<ui.terminal.LocalSession>) -> (Self, Option<ui.terminal.LocalSession>);
 
     fn take_pty(move this: Self) -> (Self, Option<pty.Pty>);
-    fn put_pty(move this: Self, pty: Option<pty.Pty>) -> Self;
+    fn put_pty(move this: Self, move pty: Option<pty.Pty>) -> (Self, Option<pty.Pty>);
 
     fn take_pane(move this: Self) -> (Self, Option<ui.terminal.PaneState>);
-    fn put_pane(move this: Self, pane: Option<ui.terminal.PaneState>) -> Self;
+    fn put_pane(move this: Self, move pane: Option<ui.terminal.PaneState>) -> Self;
 
     fn take_scene(move this: Self) -> (Self, Option<ui.Scene<()>>);
-    fn put_scene(move this: Self, scene: Option<ui.Scene<()>>) -> Self;
+    fn put_scene(move this: Self, move scene: Option<ui.Scene<()>>) -> Self;
 
     // ---- State queries ----
 
@@ -41,43 +41,152 @@ pub trait ShellRenderAdapter {
     fn cur_h(this: Self) -> f32;
     fn cur_font_size(this: Self) -> f32;
     fn base_font_size(this: Self) -> f32;
-    fn dirty(this: Self) -> bool;
-    fn actions_len(this: Self) -> u64;
 
     // ---- State mutation (returns Self) ----
 
-    fn set_dirty(mut this: Self, d: bool) -> Self;
-    fn set_metrics(mut this: Self, m: ui.terminal.CellMetrics) -> Self;
-    fn set_cfg(mut this: Self, c: BsConfig) -> Self;
-    fn set_cur_grid(mut this: Self, g: vt.GridSize) -> Self;
-    fn set_font_size(mut this: Self, s: f32) -> Self;
-    fn set_base_font_size(mut this: Self, s: f32) -> Self;
-    fn set_faces(mut this: Self, mono: u8, bold: u8) -> Self;
-
-    // ---- Actions management ----
-
-    fn take_actions(move this: Self) -> (Self, Vec<ui.terminal.PaneAction>);
-    fn put_actions(move this: Self, actions: Vec<ui.terminal.PaneAction>) -> Self;
+    fn set_metrics(move this: Self, m: ui.terminal.CellMetrics) -> Self;
+    fn set_cfg(move this: Self, c: BsConfig) -> Self;
+    fn set_cur_grid(move this: Self, g: vt.GridSize) -> Self;
+    fn set_font_size(move this: Self, s: f32) -> Self;
+    fn set_base_font_size(move this: Self, s: f32) -> Self;
+    fn set_faces(move this: Self, mono: u8, bold: u8) -> Self;
 
     // ---- Pure computation (capability-free) ----
 
-    /// Process one host event. `ime_text` is pre-computed by `run_shell_loop`.
+    /// Process one host event. `ime_text` is passed in by `run_shell_loop`.
     /// Returns (adapter, actions, dirty).
-    fn handle_input(mut this: Self, ev: ui.engine.HostEvent, now_ns: u64, ime_text: str, mut actions: Vec<ui.terminal.PaneAction>) -> (Self, Vec<ui.terminal.PaneAction>, bool);
+    fn handle_input(move this: Self, ev: ui.engine.HostEvent, now_ns: u64, ime_text: str, move actions: Vec<ui.terminal.PaneAction>) -> (Self, Vec<ui.terminal.PaneAction>, bool);
 
     /// Tick the pane/terminal. Returns (adapter, actions, dirty).
-    fn tick(mut this: Self, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> (Self, Vec<ui.terminal.PaneAction>, bool);
+    fn tick(move this: Self, now_ns: u64, move actions: Vec<ui.terminal.PaneAction>) -> (Self, Vec<ui.terminal.PaneAction>, bool);
 
     /// Apply pane style from a new config. `session`/`pty` are passed for
     /// resize IO that impl methods cannot perform. Returns (adapter, actions, session, pty).
     fn apply_pane_style(
-        mut this: Self,
+        move this: Self,
         rcfg: BsConfig,
         now_ns: u64,
-        mut actions: Vec<ui.terminal.PaneAction>,
-        mut session: Option<ui.terminal.LocalSession>,
-        mut pty: Option<pty.Pty>,
+        move actions: Vec<ui.terminal.PaneAction>,
+        move session: Option<ui.terminal.LocalSession>,
+        move pty: Option<pty.Pty>,
     ) -> (Self, Vec<ui.terminal.PaneAction>, Option<ui.terminal.LocalSession>, Option<pty.Pty>);
+}
+
+/// Put a session back into `adapter`, closing any previously held session.
+pub fn restore_session<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    move session: Option<ui.terminal.LocalSession>,
+) -> A
+    needs { pty.PtySys, std.os.Libc }
+{
+    let (a2, prev) = adapter.put_session(move session)
+    match move prev {
+        .Some(s) => {
+            let _ = s.close()
+        }
+        .None => (),
+    }
+    a2
+}
+
+/// Put a PTY back into `adapter`, closing any previously held PTY.
+pub fn restore_pty<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    move pty: Option<pty.Pty>,
+) -> A
+    needs { pty.PtySys, std.os.Libc }
+{
+    let (a2, prev) = adapter.put_pty(move pty)
+    match move prev {
+        .Some(p) => {
+            let _ = p.close()
+        }
+        .None => (),
+    }
+    a2
+}
+
+/// Apply a newly loaded config: reload font faces/metrics if typography or
+/// padding changed, update pane style, and resize session/PTY if the grid
+/// dimensions changed.
+fn apply_config_reload<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    rcfg: BsConfig,
+    now_ns: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+    home_dir: str,
+) -> (A, Vec<ui.terminal.PaneAction>)
+    needs { std.sys.Fs, ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Stdio, BsWl }
+{
+    let prev_cfg = adapter.cur_cfg()
+    adapter = adapter.set_cfg(rcfg)
+
+    if rcfg.font != prev_cfg.font
+        || rcfg.font_size != prev_cfg.font_size
+        || rcfg.pad_x != prev_cfg.pad_x
+        || rcfg.pad_y != prev_cfg.pad_y
+    {
+        let (a2, maybe_win) = adapter.take_win()
+        adapter = a2
+        if maybe_win is .Some(w) {
+            let (rm, rb) = load_mono_faces(mut w, rcfg.font)
+            adapter = adapter.set_faces(rm, rb)
+            let sz = rcfg.font_size
+            adapter = adapter.set_font_size(sz)
+            adapter = adapter.set_base_font_size(sz)
+            let m = measure_mono_metrics(w, sz, rm, rcfg.pad_x, rcfg.pad_y)
+            adapter = adapter.set_metrics(m)
+            let (a3, act3, _tick_dirty) = adapter.tick(now_ns, move actions)
+            adapter = a3
+            actions = act3
+            if rcfg.metrics_cache {
+                let rmkey = "${rcfg.font}:${sz}:${rcfg.pad_x}:${rcfg.pad_y}"
+                write_metrics_cache(home_dir, rmkey, adapter.metrics())
+            }
+            adapter = adapter.put_win(.Some(w))
+        } else {
+            adapter = adapter.put_win(.None)
+        }
+    }
+
+    let (a2, maybe_session) = adapter.take_session()
+    adapter = a2
+    let (a3, maybe_pty) = adapter.take_pty()
+    adapter = a3
+    let (a4, act2, s2, p2) = adapter.apply_pane_style(rcfg, now_ns, move actions, move maybe_session, move maybe_pty)
+    adapter = a4
+    actions = act2
+    adapter = restore_session(move adapter, move s2)
+    adapter = restore_pty(move adapter, move p2)
+
+    let next_grid = initial_grid(adapter.cur_w(), adapter.cur_h(), adapter.metrics())
+    if next_grid.rows != adapter.cur_grid().rows || next_grid.cols != adapter.cur_grid().cols {
+        adapter = adapter.set_cur_grid(next_grid)
+        let (a5, maybe_session2) = adapter.take_session()
+        adapter = a5
+        match move maybe_session2 {
+            .Some(s) => {
+                let _ = s.resize(next_grid, .None) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
+                adapter = restore_session(move adapter, .Some(s))
+            }
+            .None => {
+                adapter = restore_session(move adapter, .None)
+            }
+        }
+        let (a6, maybe_pty2) = adapter.take_pty()
+        adapter = a6
+        match move maybe_pty2 {
+            .Some(p) => {
+                let _ = p.resize(pty.WinSize { rows: next_grid.rows.to_u16(), cols: next_grid.cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
+                adapter = restore_pty(move adapter, .Some(p))
+            }
+            .None => {
+                adapter = restore_pty(move adapter, .None)
+            }
+        }
+    }
+
+    (adapter, actions)
 }
 
 /// Shared control loop used by both the `ui.Scene` and `wl_shm` backends.
@@ -90,10 +199,271 @@ pub trait ShellRenderAdapter {
 ///
 /// `poll_backend` returns `(adapter, event_count, running, force_reload, dirty)`.
 /// `render_frame` receives backend handles and returns them updated.
-pub fn run_shell_loop<A: ShellRenderAdapter + ?Discard>(
+fn drain_pending_actions<A: ShellRenderAdapter + std.Storable + ?Discard>(
     move adapter: A,
-    poll_backend: (mut A, mut Vec<ui.engine.HostEvent>, u64, u64) -> (A, u64, bool, bool, bool),
-    render_frame: (mut A, bool, u64, mut Option<ui.Window>, mut Option<ui.Scene<()>>, mut Option<ui.terminal.PaneState>) -> (A, bool, Option<ui.Window>, Option<ui.Scene<()>>, Option<ui.terminal.PaneState>),
+    move actions: Vec<ui.terminal.PaneAction>,
+    now_ns: u64,
+) -> (A, Vec<ui.terminal.PaneAction>)
+    needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl }
+{
+    let (a1, maybe_session) = adapter.take_session()
+    adapter = a1
+    let (a2, maybe_pty) = adapter.take_pty()
+    adapter = a2
+    let (a3, maybe_win) = adapter.take_win()
+    adapter = a3
+    let (a4, maybe_pane) = adapter.take_pane()
+    adapter = a4
+    let (s2, p2, w2, pn2) = drain_actions(move maybe_session, move maybe_pty, move maybe_win, move maybe_pane, mut actions, now_ns)
+    adapter = restore_session(move adapter, move s2)
+    adapter = restore_pty(move adapter, move p2)
+    adapter = adapter.put_win(move w2)
+    adapter = adapter.put_pane(move pn2)
+    (adapter, [])
+}
+
+fn poll_read_once<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    mut pty_buf: std.bytes.Bytes,
+) -> (A, ui.terminal.PollRead)
+    needs { pty.PtySys, std.os.Libc }
+{
+    let (a1, maybe_session) = adapter.take_session()
+    adapter = a1
+    match move maybe_session {
+        .Some(s) => {
+            let r = s.poll_read(mut pty_buf) catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+            adapter = restore_session(move adapter, .Some(s))
+            return (adapter, r)
+        }
+        .None => {
+            adapter = restore_session(move adapter, .None)
+        }
+    }
+    let (a2, maybe_pty) = adapter.take_pty()
+    adapter = a2
+    match move maybe_pty {
+        .Some(p) => {
+            let rn = p.read_some(mut pty_buf) catch { std.sys.IoError { .. } => 0u64 }
+            adapter = restore_pty(move adapter, .Some(p))
+            (adapter, if rn > 0u64 { ui.terminal.PollRead.Ready(rn) } else { ui.terminal.PollRead.Pending })
+        }
+        .None => {
+            adapter = restore_pty(move adapter, .None)
+            (adapter, ui.terminal.PollRead.Pending)
+        }
+    }
+}
+
+fn feed_pane_bytes<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    bytes: view [u8],
+    now_ns: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+) -> (A, Vec<ui.terminal.PaneAction>) {
+    let (a1, maybe_pane) = adapter.take_pane()
+    adapter = a1
+    if maybe_pane is .Some(pn) {
+        let pn2 = pn
+        pn2.feed(bytes, now_ns, mut actions)
+        adapter = adapter.put_pane(.Some(pn2))
+    } else {
+        adapter = adapter.put_pane(.None)
+    }
+    (adapter, actions)
+}
+
+fn drain_pty_loop<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    mut pty_buf: std.bytes.Bytes,
+    move actions: Vec<ui.terminal.PaneAction>,
+    now_ns: u64,
+) -> (A, Vec<ui.terminal.PaneAction>, bool, bool)
+    needs { std.sys.Clock, pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl }
+{
+    let drain_start = std.sys.Clock.now()
+    let dirty = false
+    loop (reads: u64 = 0u64) {
+        if reads >= 256u64 || (reads > 0u64 && std.sys.Clock.now() - drain_start >= 8000000u64) {
+            return (adapter, actions, true, dirty)
+        }
+        pty_buf.clear()
+        let (a1, pr) = poll_read_once(move adapter, mut pty_buf)
+        adapter = a1
+        match pr {
+            .Ready(n) => {
+                if n == 0u64 {
+                    return (adapter, actions, true, dirty)
+                }
+                if actions.len() > 0u64 {
+                    let (a2, act2) = drain_pending_actions(move adapter, move actions, now_ns)
+                    adapter = a2
+                    actions = act2
+                }
+                let (a3, act3) = feed_pane_bytes(move adapter, pty_buf.view_of(), now_ns, move actions)
+                adapter = a3
+                actions = act3
+                dirty = true
+                continue(reads + 1u64)
+            }
+            .Pending => return (adapter, actions, true, dirty)
+            .Eof => return (adapter, actions, false, dirty)
+        }
+    }
+}
+
+fn flush_session_tx<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+) -> A
+    needs { pty.PtySys, std.os.Libc }
+{
+    let (a1, maybe_session) = adapter.take_session()
+    adapter = a1
+    match move maybe_session {
+        .Some(s) => {
+            if s.has_pending_tx() {
+                let _ = s.flush_tx() catch { std.sys.IoError { .. } => 0u64 }
+            }
+            restore_session(move adapter, .Some(s))
+        }
+        .None => restore_session(move adapter, .None)
+    }
+}
+
+fn dispatch_host_events<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    ev_buf: Vec<ui.engine.HostEvent>,
+    count: u64,
+    now_ns: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+) -> (A, Vec<ui.terminal.PaneAction>, bool, bool) {
+    let dirty = false
+    for i in 0u64..count {
+        let ev = ev_buf[i]
+        if ev.kind == ui.engine.EV_QUIT {
+            return (adapter, actions, false, dirty)
+        }
+        let (a1, act1, ev_dirty) = adapter.handle_input(ev, now_ns, "", move actions)
+        adapter = a1
+        actions = act1
+        if ev_dirty { dirty = true }
+    }
+    (adapter, actions, true, dirty)
+}
+
+@derive(Copy)
+enum ReloadMode {
+    Skip,
+    Force,
+}
+
+fn maybe_reload_config<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    mode: ReloadMode,
+    now_ns: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+    home_dir: str,
+    fallback_shell: str,
+    config_path: str,
+    raw_args: [str],
+) -> (A, Vec<ui.terminal.PaneAction>, bool)
+    needs { std.sys.Fs, std.sys.Env, ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Stdio, BsWl }
+{
+    match mode {
+        .Skip => return (adapter, actions, false),
+        .Force => {},
+    }
+    let rcfg_file = load_config(home_dir, fallback_shell, config_path)
+    let rcfg = parse_args(raw_args, move rcfg_file)
+    let (a2, act2) = apply_config_reload(move adapter, rcfg, now_ns, move actions, home_dir)
+    (a2, act2, true)
+}
+
+fn drain_if_pending<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    move actions: Vec<ui.terminal.PaneAction>,
+    now_ns: u64,
+) -> (A, Vec<ui.terminal.PaneAction>, bool)
+    needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl }
+{
+    if actions.len() == 0u64 {
+        return (adapter, actions, false)
+    }
+    let (a1, act1) = drain_pending_actions(move adapter, move actions, now_ns)
+    (a1, act1, true)
+}
+
+fn render_adapter_frame<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    render_frame: (move A, bool, u64, move Option<ui.Window>, move Option<ui.Scene<()>>, move Option<ui.terminal.PaneState>) -> (A, bool, Option<ui.Window>, Option<ui.Scene<()>>, Option<ui.terminal.PaneState>),
+    dirty: bool,
+    now_ns: u64,
+) -> (A, bool) {
+    let (a_w, maybe_win) = adapter.take_win()
+    adapter = a_w
+    let (a_s, maybe_scene) = adapter.take_scene()
+    adapter = a_s
+    let (a_p, maybe_pane) = adapter.take_pane()
+    adapter = a_p
+    let (a_r, dirty2, w2, s2, p2) = render_frame(move adapter, dirty, now_ns, move maybe_win, move maybe_scene, move maybe_pane)
+    adapter = a_r
+    adapter = adapter.put_win(move w2)
+    adapter = adapter.put_scene(move s2)
+    adapter = adapter.put_pane(move p2)
+    (adapter, dirty2)
+}
+
+fn render_if_dirty<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    render_frame: (move A, bool, u64, move Option<ui.Window>, move Option<ui.Scene<()>>, move Option<ui.terminal.PaneState>) -> (A, bool, Option<ui.Window>, Option<ui.Scene<()>>, Option<ui.terminal.PaneState>),
+    dirty: bool,
+    now_ns: u64,
+) -> (A, bool) {
+    if !dirty {
+        return (adapter, false)
+    }
+    render_adapter_frame(move adapter, render_frame, dirty, now_ns)
+}
+
+fn apply_auto_reload_if_some<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    move maybe_new_cfg: Option<BsConfig>,
+    now_ns: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+    home_dir: str,
+) -> (A, Vec<ui.terminal.PaneAction>, bool)
+    needs { std.sys.Fs, ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Stdio, BsWl }
+{
+    match move maybe_new_cfg {
+        .Some(rcfg) => {
+            let (a2, act2) = apply_config_reload(move adapter, rcfg, now_ns, move actions, home_dir)
+            (a2, act2, true)
+        }
+        .None => (adapter, actions, false),
+    }
+}
+
+fn cleanup_adapter<A: ShellRenderAdapter + std.Storable + ?Discard>(move adapter: A) -> u8
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc }
+{
+    let (a_c2, maybe_win_c) = adapter.take_win()
+    adapter = a_c2
+    match move maybe_win_c {
+        .Some(w) => w.close()
+        .None => ()
+    }
+    let maybe_session_c = adapter.cleanup()
+    match move maybe_session_c {
+        .Some(s) => { let _ = s.close() }
+        .None => ()
+    }
+    0u8
+}
+
+pub fn run_shell_loop<A: ShellRenderAdapter + std.Storable + ?Discard>(
+    move adapter: A,
+    poll_backend: (move A, mut Vec<ui.engine.HostEvent>, u64, u64) -> (A, u64, bool, bool, bool),
+    render_frame: (move A, bool, u64, move Option<ui.Window>, move Option<ui.Scene<()>>, move Option<ui.terminal.PaneState>) -> (A, bool, Option<ui.Window>, Option<ui.Scene<()>>, Option<ui.terminal.PaneState>),
     home_dir: str,
     fallback_shell: str,
     config_path: str,
@@ -108,16 +478,12 @@ pub fn run_shell_loop<A: ShellRenderAdapter + ?Discard>(
     let pty_buf = std.bytes.Bytes.with_capacity(262144u64)
     let ev_buf = Vec.filled(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
     let actions: Vec<ui.terminal.PaneAction> = []
-    let none_session: Option<ui.terminal.LocalSession> = .None
-    let none_pty: Option<pty.Pty> = .None
-    let none_win: Option<ui.Window> = .None
 
     let running: bool = true
 
     while running && adapter.alive() {
         let now_ns: u64 = std.sys.Clock.now()
 
-        // ---- Config stamp check (250 ms poll, shared Step 2) ----
         let (next_last_cfg_check_ns, next_cfg_stamp, maybe_new_cfg) = config_reload_check(
             last_cfg_check_ns,
             now_ns,
@@ -127,319 +493,106 @@ pub fn run_shell_loop<A: ShellRenderAdapter + ?Discard>(
             config_path,
             raw_args,
         )
-        let last_cfg_check_ns = next_last_cfg_check_ns
-        let cfg_stamp = next_cfg_stamp
+        last_cfg_check_ns = next_last_cfg_check_ns
+        cfg_stamp = next_cfg_stamp
 
-        if maybe_new_cfg is .Some(rcfg) {
-            adapter = adapter.set_cfg(rcfg)
-            if rcfg.font != adapter.cur_cfg().font
-                || rcfg.font_size != adapter.cur_cfg().font_size
-                || rcfg.pad_x != adapter.cur_cfg().pad_x
-                || rcfg.pad_y != adapter.cur_cfg().pad_y
-            {
-                let (a2, maybe_win) = adapter.take_win()
-                adapter = a2
-                if maybe_win is .Some(w) {
-                    let (rm, rb) = load_mono_faces(mut w, rcfg.font)
-                    adapter = adapter.set_faces(rm, rb)
-                    let sz = rcfg.font_size
-                    adapter = adapter.set_font_size(sz)
-                    adapter = adapter.set_base_font_size(sz)
-                    let m = measure_mono_metrics(w, sz, rm, rcfg.pad_x, rcfg.pad_y)
-                    adapter = adapter.set_metrics(m)
-                    let (a3, act3) = adapter.tick(now_ns, mut actions)
-                    adapter = a3
-                    actions = act3
-                    if rcfg.metrics_cache {
-                        let rmkey = "${rcfg.font}:${sz}:${rcfg.pad_x}:${rcfg.pad_y}"
-                        write_metrics_cache(home_dir, rmkey, adapter.metrics())
-                    }
-                    adapter = adapter.put_win(.Some(w))
-                } else {
-                    adapter = adapter.put_win(.None)
-                }
-            }
-            let (a2, act2, s2, p2) = adapter.apply_pane_style(rcfg, now_ns, mut actions, mut none_session, mut none_pty)
-            adapter = a2
-            actions = act2
-            let next_grid = initial_grid(adapter.cur_w(), adapter.cur_h(), adapter.metrics())
-            if next_grid.rows != adapter.cur_grid().rows || next_grid.cols != adapter.cur_grid().cols {
-                adapter = adapter.set_cur_grid(next_grid)
-                let (a3, maybe_session) = adapter.take_session()
-                adapter = a3
-                if maybe_session is .Some(s) {
-                    let _ = s.resize(next_grid, .None) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
-                    adapter = adapter.put_session(.Some(s))
-                }
-                let (a4, maybe_pty) = adapter.take_pty()
-                adapter = a4
-                if maybe_pty is .Some(p) {
-                    let _ = p.resize(pty.WinSize { rows: next_grid.rows.to_u16(), cols: next_grid.cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
-                    adapter = adapter.put_pty(.Some(p))
-                }
-            }
-            dirty = true
-        }
+        let (a_r, act_r, auto_reloaded) = apply_auto_reload_if_some(move adapter, move maybe_new_cfg, now_ns, move actions, home_dir)
+        adapter = a_r
+        actions = act_r
+        if auto_reloaded { dirty = true }
 
-        // ---- Compute wait timeout from next tick deadline ----
-        let wait_ms: u64 = 50u64
-
-        // ---- Poll backend events (backend-specific closure) ----
         let (a2, count, ev_running, force_reload, poll_dirty) =
-            poll_backend(mut adapter, mut ev_buf, wait_ms, now_ns)
+            poll_backend(move adapter, mut ev_buf, 50u64, now_ns)
         adapter = a2
         running = ev_running
         if poll_dirty { dirty = true }
 
-        for i in 0u64..count {
-            let ev = ev_buf[i]
-            if ev.kind == ui.engine.EV_QUIT {
-                running = false
-                break
-            }
-            let ime_text = ""
-            let (a3, act3, ev_dirty) = adapter.handle_input(ev, now_ns, ime_text, mut actions)
-            adapter = a3
-            actions = act3
-            if ev_dirty { dirty = true }
-        }
+        let (a3, act3, ev_alive, ev_dirty) = dispatch_host_events(move adapter, ev_buf, count, now_ns, move actions)
+        adapter = a3
+        actions = act3
+        running = running && ev_alive
+        if ev_dirty { dirty = true }
 
-        if force_reload && maybe_new_cfg is .None {
-            let rcfg_file = load_config(home_dir, fallback_shell, config_path)
-            let rcfg = parse_args(raw_args, move rcfg_file)
-            adapter = adapter.set_cfg(rcfg)
-            if rcfg.font != adapter.cur_cfg().font
-                || rcfg.font_size != adapter.cur_cfg().font_size
-                || rcfg.pad_x != adapter.cur_cfg().pad_x
-                || rcfg.pad_y != adapter.cur_cfg().pad_y
-            {
-                let (a2, maybe_win) = adapter.take_win()
-                adapter = a2
-                if maybe_win is .Some(w) {
-                    let (rm, rb) = load_mono_faces(mut w, rcfg.font)
-                    adapter = adapter.set_faces(rm, rb)
-                    let sz = rcfg.font_size
-                    adapter = adapter.set_font_size(sz)
-                    adapter = adapter.set_base_font_size(sz)
-                    let m = measure_mono_metrics(w, sz, rm, rcfg.pad_x, rcfg.pad_y)
-                    adapter = adapter.set_metrics(m)
-                    let (a3, act3) = adapter.tick(now_ns, mut actions)
-                    adapter = a3
-                    actions = act3
-                    if rcfg.metrics_cache {
-                        let rmkey = "${rcfg.font}:${sz}:${rcfg.pad_x}:${rcfg.pad_y}"
-                        write_metrics_cache(home_dir, rmkey, adapter.metrics())
-                    }
-                    adapter = adapter.put_win(.Some(w))
-                } else {
-                    adapter = adapter.put_win(.None)
-                }
-            }
-            let (a2, act2, s2, p2) = adapter.apply_pane_style(rcfg, now_ns, mut actions, mut none_session, mut none_pty)
-            adapter = a2
-            actions = act2
-            let next_grid = initial_grid(adapter.cur_w(), adapter.cur_h(), adapter.metrics())
-            if next_grid.rows != adapter.cur_grid().rows || next_grid.cols != adapter.cur_grid().cols {
-                adapter = adapter.set_cur_grid(next_grid)
-                let (a3, maybe_session) = adapter.take_session()
-                adapter = a3
-                if maybe_session is .Some(s) {
-                    let _ = s.resize(next_grid, .None) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
-                    adapter = adapter.put_session(.Some(s))
-                }
-                let (a4, maybe_pty) = adapter.take_pty()
-                adapter = a4
-                if maybe_pty is .Some(p) {
-                    let _ = p.resize(pty.WinSize { rows: next_grid.rows.to_u16(), cols: next_grid.cols.to_u16(), xpixel: 0u16, ypixel: 0u16 }) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
-                    adapter = adapter.put_pty(.Some(p))
-                }
-            }
-            dirty = true
-        }
+        let reload_mode = if force_reload && !auto_reloaded { ReloadMode.Force } else { ReloadMode.Skip }
+        let (a4, act4, forced_dirty) = maybe_reload_config(
+            move adapter, reload_mode, now_ns, move actions,
+            home_dir, fallback_shell, config_path, raw_args,
+        )
+        adapter = a4
+        actions = act4
+        if forced_dirty { dirty = true }
 
         if !running { break }
 
-        // ---- Drain PTY output (inline IO - impl methods can't declare needs) ----
-        let drain_start = std.sys.Clock.now()
-        loop (reads: u64 = 0u64) {
-            if reads >= 256u64 || (reads > 0u64 && std.sys.Clock.now() - drain_start >= 8000000u64) {
-                break
-            }
-            pty_buf.clear()
-            let (a3, maybe_session) = adapter.take_session()
-            adapter = a3
-            let pr = match move maybe_session {
-                .Some(s) => {
-                    let r = s.poll_read(mut pty_buf) catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
-                    adapter = adapter.put_session(.Some(s))
-                    r
-                }
-                .None => {
-                    adapter = adapter.put_session(.None)
-                    let (a4, maybe_pty) = adapter.take_pty()
-                    adapter = a4
-                    let pr2 = match move maybe_pty {
-                        .Some(p) => {
-                            let rn = p.read_some(mut pty_buf) catch { std.sys.IoError { .. } => 0u64 }
-                            adapter = adapter.put_pty(.Some(p))
-                            if rn > 0u64 { ui.terminal.PollRead.Ready(rn) } else { ui.terminal.PollRead.Pending }
-                        }
-                        .None => {
-                            adapter = adapter.put_pty(.None)
-                            ui.terminal.PollRead.Pending
-                        }
-                    };
-                    pr2
-                }
-            };
-            match pr {
-                .Ready(n) => {
-                    if n > 0u64 {
-                        if adapter.actions_len() > 0u64 {
-                            let (a5, maybe_session2) = adapter.take_session()
-                            adapter = a5
-                            let (a6, maybe_win2) = adapter.take_win()
-                            adapter = a6
-                            let (a7, maybe_pane2) = adapter.take_pane()
-                            adapter = a7
-                            let (s2, w2, p2, drained) = drain_actions(mut maybe_session2, mut maybe_win2, mut maybe_pane2, mut actions, now_ns)
-                            actions = drained
-                            adapter = adapter.put_session(s2)
-                            adapter = adapter.put_win(w2)
-                            adapter = adapter.put_pane(p2)
-                            dirty = true
-                        }
-                        // feed pane
-                        let (a6, maybe_pane) = adapter.take_pane()
-                        adapter = a6
-                        if maybe_pane is .Some(pn) {
-                            let pn2 = pn
-                            pn2.feed(pty_buf.view_of(), now_ns, mut actions)
-                            adapter = adapter.put_pane(.Some(pn2))
-                        }
-                        dirty = true
-                        continue(reads + 1u64)
-                    } else {
-                        break
-                    }
-                }
-                .Pending => { break }
-                .Eof => {
-                    running = false
-                    break
-                }
-            }
-        }
-
-        if running {
-            let (a3, maybe_session) = adapter.take_session()
-            adapter = a3
-            match move maybe_session {
-                .Some(s) => {
-                    if s.has_pending_tx() {
-                        let _ = s.flush_tx() catch { std.sys.IoError { .. } => 0u64 }
-                    }
-                    adapter = adapter.put_session(.Some(s))
-                }
-                .None => {
-                    adapter = adapter.put_session(.None)
-                }
-            }
-        }
-
+        let (a5, act5, pty_alive, pty_dirty) = drain_pty_loop(move adapter, mut pty_buf, move actions, now_ns)
+        adapter = a5
+        actions = act5
+        running = pty_alive
+        if pty_dirty { dirty = true }
         if !running { break }
 
-        // ---- Pane tick ----
-        let (a2, act2, tick_dirty) = adapter.tick(now_ns, mut actions)
-        adapter = a2
-        actions = act2
+        adapter = flush_session_tx(move adapter)
+
+        let (a6, act6, tick_dirty) = adapter.tick(now_ns, move actions)
+        adapter = a6
+        actions = act6
         if tick_dirty { dirty = true }
 
-        // ---- Drain pending pane actions ----
-        if actions.len() > 0u64 {
-            let (a3, maybe_session) = adapter.take_session()
-            adapter = a3
-            let (a4, maybe_win) = adapter.take_win()
-            adapter = a4
-            let (a5, maybe_pane) = adapter.take_pane()
-            adapter = a5
-            let (s2, w2, p2, drained) = drain_actions(mut maybe_session, mut maybe_win, mut maybe_pane, mut actions, now_ns)
-            actions = drained
-            adapter = adapter.put_session(s2)
-            adapter = adapter.put_win(w2)
-            adapter = adapter.put_pane(p2)
-            dirty = true
-        }
+        let (a7, act7, drained_dirty) = drain_if_pending(move adapter, move actions, now_ns)
+        adapter = a7
+        actions = act7
+        if drained_dirty { dirty = true }
 
-        // ---- Render frame ----
-        if dirty {
-            let (a2, maybe_win) = adapter.take_win()
-            adapter = a2
-            let (a3, maybe_scene) = adapter.take_scene()
-            adapter = a3
-            let (a4, maybe_pane) = adapter.take_pane()
-            adapter = a4
-            let (a5, dirty2, w2, s2, p2) = render_frame(mut adapter, dirty, now_ns, mut maybe_win, mut maybe_scene, mut maybe_pane)
-            adapter = a5
-            adapter = adapter.put_win(w2)
-            adapter = adapter.put_scene(s2)
-            adapter = adapter.put_pane(p2)
-            dirty = dirty2
-        }
+        let (a_r, dirty2) = render_if_dirty(move adapter, render_frame, dirty, now_ns)
+        adapter = a_r
+        dirty = dirty2
     }
 
-    // ---- Cleanup ----
-    adapter.cleanup()
-    0u8
+    cleanup_adapter(move adapter)
 }
 
-/// Draw a pane into a view (used by render_frame implementations).
-pub fn draw_pane(pane: ui.terminal.PaneState, mut v: ui.View<()>) {
-    ui.terminal.view_pane(pane, mut v)
-}
-
-/// Drain pending pane actions into session/window/pty. Standalone function
+/// Drain pending pane actions into session/pty/window/pane. Standalone function
 /// (not a trait method) because impl methods cannot declare `needs` for IO.
 pub fn drain_actions(
-    mut session: Option<ui.terminal.LocalSession>,
-    mut win: Option<ui.Window>,
-    mut pane: Option<ui.terminal.PaneState>,
+    move session: Option<ui.terminal.LocalSession>,
+    move pty: Option<pty.Pty>,
+    move win: Option<ui.Window>,
+    move pane: Option<ui.terminal.PaneState>,
     mut actions: Vec<ui.terminal.PaneAction>,
     now_ns: u64,
-) -> (Option<ui.terminal.LocalSession>, Option<ui.Window>, Option<ui.terminal.PaneState>, Vec<ui.terminal.PaneAction>)
+) -> (Option<ui.terminal.LocalSession>, Option<pty.Pty>, Option<ui.Window>, Option<ui.terminal.PaneState>)
     needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl }
 {
-    let remaining: Vec<ui.terminal.PaneAction> = []
+    drain_actions_inner(move session, move pty, move win, move pane, mut actions, now_ns, 0u64)
+}
+
+fn drain_actions_inner(
+    move session: Option<ui.terminal.LocalSession>,
+    move pty: Option<pty.Pty>,
+    move win: Option<ui.Window>,
+    move pane: Option<ui.terminal.PaneState>,
+    mut actions: Vec<ui.terminal.PaneAction>,
+    now_ns: u64,
+    depth: u64,
+) -> (Option<ui.terminal.LocalSession>, Option<pty.Pty>, Option<ui.Window>, Option<ui.terminal.PaneState>)
+    needs { pty.PtySys, std.os.Libc, ui.WindowHost, std.sys.Stdio, BsWl }
+{
     for i in 0u64..actions.len() {
         let act = actions.get_cloned(i)
         if act is .Some(act2) {
             match act2 {
                 .SendBytes(b) => {
-                    match move session {
-                        .Some(s) => {
-                            let _ = s.send(b.view_of()) catch { std.sys.IoError { .. } => 0u64 }
-                            session = .Some(s)
-                        }
-                        .None => {}
-                    }
+                    let (s2, p2) = handle_send_bytes(move session, move pty, b)
+                    session = s2
+                    pty = p2
                 }
                 .ResizePty { size, pixels } => {
-                    match move session {
-                        .Some(s) => {
-                            let _ = s.resize(size, pixels) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bs: pty resize failed") }
-                            session = .Some(s)
-                        }
-                        .None => {}
-                    }
+                    let (s2, p2) = handle_resize_pty(move session, move pty, size, pixels)
+                    session = s2
+                    pty = p2
                 }
                 .CopyText(text) => {
-                    match move win {
-                        .Some(w) => {
-                            let _ = w.clipboard_write(text)
-                            win = .Some(w)
-                        }
-                        .None => {}
-                    }
+                    win = handle_copy_text(move win, text)
                 }
                 .OpenLink(target) => {
                     if target is .Url(u) {
@@ -447,46 +600,19 @@ pub fn drain_actions(
                     }
                 }
                 .RequestPaste => {
-                    match move win {
-                        .Some(w) => {
-                            if w.clipboard_read() is .Some(text) {
-                                match move pane {
-                                    .Some(pn) => {
-                                        let nested: Vec<ui.terminal.PaneAction> = []
-                                        let pn2 = pn
-                                        pn2.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut nested)
-                                        pane = .Some(pn2)
-                                        if nested.len() > 0u64 {
-                                            let (s2, w2, p2, _drained2) = drain_actions(move session, move win, move pane, mut nested, now_ns)
-                                            session = s2
-                                            win = w2
-                                            pane = p2
-                                        }
-                                    }
-                                    .None => {}
-                                }
-                            }
-                            win = .Some(w)
-                        }
-                        .None => {}
-                    }
+                    let (s2, p2, w2, pn2) =
+                        handle_request_paste(move session, move pty, move win, move pane, now_ns, depth)
+                    session = s2
+                    pty = p2
+                    win = w2
+                    pane = pn2
                 }
                 .TitleChanged(title) => {
-                    match move win {
-                        .Some(w) => {
-                            if title.len() > 0u64 {
-                                let _ = w.set_title(title)
-                            } else {
-                                let _ = w.set_title("BloodShell")
-                            }
-                            win = .Some(w)
-                        }
-                        .None => {}
-                    }
+                    win = handle_title_changed(move win, title)
                 }
                 _ => {}
             }
         }
     }
-    (session, win, pane, remaining)
+    (session, pty, win, pane)
 }
