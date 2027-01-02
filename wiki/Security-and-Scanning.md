@@ -43,4 +43,4 @@ Use `--trust-project-config` instead of `--config` to read `.blood-scanner.toml`
 
 ## Reporting Vulnerabilities
 
-See [`SECURITY.md`](https://github.com/0x7C2f/BloodShell/blob/main/SECURITY.md) - please report security issues privately via [GitHub Security Advisories](https://github.com/0x7C2f/BloodShell/security/advisories/new).
+See [`SECURITY.md`](https://github.com/0x7C2f/bloodshell/blob/main/SECURITY.md) - please report security issues privately via [GitHub Security Advisories](https://github.com/0x7C2f/bloodshell/security/advisories/new).

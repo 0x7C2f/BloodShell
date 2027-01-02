@@ -21,7 +21,7 @@ Package page: https://aur.archlinux.org/packages/bloodshell-git
 ## Install Script
 
 ```sh
-git clone https://github.com/0x7C2f/BloodShell.git
+git clone https://github.com/0x7C2f/bloodshell.git
 cd BloodShell
 ./install.sh
 ```
