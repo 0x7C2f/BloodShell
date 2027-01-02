@@ -29,7 +29,7 @@ bs -c <shell-command>
 | `--no-early-pty` | Open window before spawning shell PTY |
 | `--theme <blood\|dark\|light>` | Override color theme (`blood`, `dark`, or `light`) |
 | `--size <WxH>` | Override initial window size in logical points (e.g. `1280x720`) |
-| `-V`, `--version` | Print `bs 0.2.2` and exit `0` |
+| `-V`, `--version` | Print `bs 0.2.3` and exit `0` |
 | `-h`, `--help` | Print usage help and exit `0` |
 
 ## Examples

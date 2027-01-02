@@ -1,6 +1,6 @@
 namespace bloodshell
 
-pub const VERSION: str = "0.2.2"
+pub const VERSION: str = "0.2.3"
 const UPDATE_API_URL: str = "https://api.github.com/repos/0x7C2f/bloodshell/releases/latest"
 const UPDATE_RELEASES_URL: str = "https://github.com/0x7C2f/bloodshell/releases/latest"
 const UPDATE_CACHE_TTL_NS: u64 = 24u64 * 60u64 * 60u64 * 1000000000u64
