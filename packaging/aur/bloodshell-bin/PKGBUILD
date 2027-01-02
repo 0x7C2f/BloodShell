@@ -1,10 +1,10 @@
 # Maintainer: 0x7C2f <https://github.com/0x7C2f>
 pkgname=bloodshell-bin
-pkgver=0.1.0
+pkgver=0.2.4
 pkgrel=1
 pkgdesc="Minimal native GPU terminal emulator written in Blood (prebuilt binary)"
 arch=('x86_64')
-url="https://github.com/0x7C2f/bloodshell"
+url="https://github.com/0x7C2f/BloodShell"
 license=('MIT')
 depends=(
   'wgpu-native>=29'
@@ -18,8 +18,8 @@ depends=(
 )
 provides=('bloodshell')
 conflicts=('bloodshell' 'bloodshell-git')
-source=("https://github.com/0x7C2f/bloodshell/releases/download/v${pkgver}/bloodshell-${pkgver}-linux-x86_64.tar.gz")
-sha256sums=('c564e522a64185e6e5544c24c8530a5d0e8e432023cad3d07f8be6f5d79239dc')
+source=("https://github.com/0x7C2f/BloodShell/releases/download/v${pkgver}/bloodshell-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('2c33e20cbd352e97d223c3edbfe7239863a1acb90506d4a2a9d7c4bcf3bf802c')
 
 package() {
   local dir="${srcdir}/bloodshell-${pkgver}-linux-x86_64"

@@ -1,8 +1,8 @@
 pkgbase = bloodshell-git
 	pkgdesc = Minimal native GPU terminal emulator written in Blood
-	pkgver = 0.2.1.r0.g0000000
+	pkgver = 0.2.4.r52.g52177f6
 	pkgrel = 1
-	url = https://github.com/0x7C2f/bloodshell
+	url = https://github.com/0x7C2f/BloodShell
 	arch = x86_64
 	license = MIT
 	makedepends = git
@@ -17,7 +17,7 @@ pkgbase = bloodshell-git
 	depends = vulkan-icd-loader
 	provides = bloodshell
 	conflicts = bloodshell
-	source = bloodshell-git::git+https://github.com/0x7C2f/bloodshell.git
+	source = bloodshell-git::git+https://github.com/0x7C2f/BloodShell.git
 	sha256sums = SKIP
 
 pkgname = bloodshell-git

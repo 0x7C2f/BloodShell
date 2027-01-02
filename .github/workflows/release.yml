@@ -260,3 +260,98 @@ jobs:
             git pull --rebase origin main
             git push origin HEAD:main
           fi
+
+  update-aur:
+    needs: [tag, build-linux-x86_64, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: /tmp/aur-release
+
+      - name: Update packaging/aur/ PKGBUILDs and .SRCINFOs
+        run: |
+          ver="${RELEASE_TAG#v}"
+          sha="$(awk '{print $1}' "/tmp/aur-release/bloodshell-${ver}-linux-x86_64.tar.gz.sha256")"
+          count="$(git rev-list --count "$RELEASE_TAG")"
+          short="$(git rev-parse --short "${RELEASE_TAG}^{commit}")"
+          git_ver="${ver}.r${count}.g${short}"
+          python3 - "$ver" "$sha" "$git_ver" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          ver, sha, git_ver = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def sub_once(path, pattern, repl):
+              p = Path(path)
+              out, n = re.subn(pattern, repl, p.read_text(encoding="utf-8"), count=1, flags=re.M)
+              if n != 1:
+                  raise SystemExit(f"failed to update {pattern} in {path}")
+              p.write_text(out, encoding="utf-8")
+
+          # bloodshell-bin
+          sub_once("packaging/aur/bloodshell-bin/PKGBUILD", r'^pkgver=.*$', f'pkgver={ver}')
+          sub_once("packaging/aur/bloodshell-bin/PKGBUILD", r'^pkgrel=.*$', 'pkgrel=1')
+          sub_once("packaging/aur/bloodshell-bin/PKGBUILD", r"^sha256sums=\('[^']+'\)$", f"sha256sums=('{sha}')")
+          sub_once("packaging/aur/bloodshell-bin/.SRCINFO", r'^\tpkgver = .*$', f'\tpkgver = {ver}')
+          sub_once("packaging/aur/bloodshell-bin/.SRCINFO", r'^\tpkgrel = .*$', '\tpkgrel = 1')
+          sub_once("packaging/aur/bloodshell-bin/.SRCINFO", r'^\tsource = .*$', f'\tsource = https://github.com/0x7C2f/BloodShell/releases/download/v{ver}/bloodshell-{ver}-linux-x86_64.tar.gz')
+          sub_once("packaging/aur/bloodshell-bin/.SRCINFO", r'^\tsha256sums = .*$', f'\tsha256sums = {sha}')
+
+          # bloodshell-git
+          sub_once("packaging/aur/bloodshell-git/PKGBUILD", r'^pkgver=.*$', f'pkgver={git_ver}')
+          sub_once("packaging/aur/bloodshell-git/PKGBUILD", r'^pkgrel=.*$', 'pkgrel=1')
+          sub_once("packaging/aur/bloodshell-git/.SRCINFO", r'^\tpkgver = .*$', f'\tpkgver = {git_ver}')
+          sub_once("packaging/aur/bloodshell-git/.SRCINFO", r'^\tpkgrel = .*$', '\tpkgrel = 1')
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/aur/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(aur): update PKGBUILDs to ${RELEASE_TAG} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Push updated packages to AUR
+        if: env.AUR_SSH_PRIVATE_KEY != ''
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/id_aur
+          chmod 600 ~/.ssh/id_aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_aur -o IdentitiesOnly=yes"
+          git config user.name "0x7C2f"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for pkg in bloodshell-bin bloodshell-git; do
+            tmp="/tmp/aur-${pkg}"
+            rm -rf "$tmp"
+            git clone "ssh://aur@aur.archlinux.org/${pkg}.git" "$tmp"
+            cp "packaging/aur/${pkg}/PKGBUILD" "packaging/aur/${pkg}/.SRCINFO" "$tmp/"
+            cd "$tmp"
+            if ! git diff --quiet; then
+              git add PKGBUILD .SRCINFO
+              git commit -m "Update ${pkg} to ${RELEASE_TAG}"
+              git push origin master
+            fi
+            cd - >/dev/null
+          done
+
+      - name: Skip AUR push (secret not configured)
+        if: env.AUR_SSH_PRIVATE_KEY == ''
+        run: |
+          echo "::notice::AUR_SSH_PRIVATE_KEY secret is not set; updated packaging/aur/ in-repo only."

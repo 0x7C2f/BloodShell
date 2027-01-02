@@ -1,10 +1,10 @@
 # Maintainer: 0x7C2f <https://github.com/0x7C2f>
 pkgname=bloodshell-git
-pkgver=0.2.1.r0.g0000000
+pkgver=0.2.4.r52.g52177f6
 pkgrel=1
 pkgdesc="Minimal native GPU terminal emulator written in Blood"
 arch=('x86_64')
-url="https://github.com/0x7C2f/bloodshell"
+url="https://github.com/0x7C2f/BloodShell"
 license=('MIT')
 depends=(
   'wgpu-native>=29'
@@ -19,7 +19,7 @@ depends=(
 makedepends=('git' 'clang')
 provides=('bloodshell')
 conflicts=('bloodshell')
-source=("${pkgname}::git+https://github.com/0x7C2f/bloodshell.git")
+source=("${pkgname}::git+https://github.com/0x7C2f/BloodShell.git")
 sha256sums=('SKIP')
 
 pkgver() {
