@@ -458,7 +458,7 @@ priv fn builtin_blood_bank(args: [str], mut st: ShState) -> i32 needs { BsSh, st
         std.sys.Stdio.write_out("  $classic -> $tool ($status)\n") catch { std.sys.IoError { .. } => return 1i32 }
     }
     if found_count == 0u64 {
-        std.sys.Stdio.write_out("Install arxhr007/blood-bank: curl -fsSL https://arxhr007.github.io/blood-bank/install.sh | sh -s -- --aliases\n") catch { std.sys.IoError { .. } => return 1i32 }
+        std.sys.Stdio.write_out("Install arxhr007/blood-bank: https://github.com/arxhr007/blood-bank\n") catch { std.sys.IoError { .. } => return 1i32 }
     }
     0i32
 }
