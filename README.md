@@ -8,7 +8,7 @@
 
 A minimal native terminal emulator written in [Blood](https://blood-lang.org), built on the official `ui`, `ui.tokens`, `ui.terminal`, `pty`, and `vt` packages.
 
-**Website:** https://0x7c2f.github.io/bloodshell/ · **Docs:** https://github.com/0x7C2f/bloodshell/wiki
+**Website:** https://0x7c2f.github.io/BloodShell/ · **Docs:** https://github.com/0x7C2f/BloodShell/wiki
 
 ## Features
 
@@ -27,7 +27,7 @@ Requires Linux (`x86_64` / `aarch64`), Blood `0.0.30`+, Clang, `wgpu-native` v29
 yay -S bloodshell-git
 
 # One-step install script (downloads wgpu-native v29, builds ~/.local/bin/bs)
-git clone https://github.com/0x7C2f/bloodshell.git
+git clone https://github.com/0x7C2f/BloodShell.git
 cd BloodShell
 ./install.sh
 ```

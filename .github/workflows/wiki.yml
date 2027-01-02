@@ -36,7 +36,7 @@ jobs:
           import json, os, re
           from pathlib import Path
 
-          REPO = os.environ.get("REPO", "0x7C2f/bloodshell")
+          REPO = os.environ.get("REPO", "0x7C2f/BloodShell")
           WIKI_DIR = Path("wiki")
           OUT_HTML = Path("docs/wiki.html")
 

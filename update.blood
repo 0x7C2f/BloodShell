@@ -566,7 +566,7 @@ priv fn pacman_guard(target_bin: str, target_bin_exists: bool, force: bool) -> b
 priv fn release_assets(latest: str, latest_core: str) -> (str, str, str, str) {
     let asset = asset_name_for(latest_core)
     let sha_asset = sha256_asset_name_for(latest_core)
-    let base_url = "https://github.com/0x7C2f/bloodshell/releases/download/${latest}"
+    let base_url = "https://github.com/0x7C2f/BloodShell/releases/download/${latest}"
     (asset, sha_asset, "${base_url}/${asset}", "${base_url}/${sha_asset}")
 }
 
